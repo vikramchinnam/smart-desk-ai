@@ -1,0 +1,28 @@
+# `prompts.py`
+
+## Responsibility
+
+The prompts for grounded answering, plus a helper to render retrieved chunks into a
+numbered context block.
+
+## Public interface
+
+- `SYSTEM_PROMPT` — instructs the model to answer using **only** the numbered context, to
+  reply with an exact sentinel when the context is insufficient, and to cite passages by
+  `[number]`.
+- `INSUFFICIENT_CONTEXT` — the exact sentinel sentence. The grounding gate's `_declines()`
+  detects it, so it **must stay in sync** with the sentence embedded in `SYSTEM_PROMPT`
+  (they are built from the one constant to keep them aligned).
+- `format_context(chunks) -> str` — renders chunks as `[1] (Title — Section)\n<text>` …
+
+## Why it's shaped this way
+
+The strict prompt is the LLM-side half of "grounded or escalate"; the score threshold in
+[`answer.py`](answer.md) is the code-side half. The `[number]` convention is what lets the
+gate map the model's citations back to specific chunks in code.
+
+## How it's verified
+
+Indirectly, through the answerer behavior tested in
+[`tests/test_answer.py`](../../../tests/test_answer.md). The prompt text itself is not
+asserted (it's tuning copy, not behavior).

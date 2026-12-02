@@ -28,6 +28,26 @@ uv run ruff check          # lint
 uv run mypy src            # type-check
 ```
 
+## Knowledge base & RAG
+
+The seed knowledge base lives in [`kb/`](kb/) as Markdown documents — one per topic across
+the IT, HR, Onboarding, and Payroll domains — each carrying a small `---` front-matter
+block (`doc_id`, `title`, `domain`, `doc_type`) so every retrieved chunk is citable. Some
+topics (e.g. office parking, monitor faults) are deliberately omitted so refusal/escalation
+is testable.
+
+```bash
+uv run smartdesk ingest                      # parse -> chunk -> embed -> index into ChromaDB
+uv run smartdesk ask "how do I reset my password?"   # grounded answer with sources
+uv run smartdesk ask "where do I park?"              # refuses: not in the knowledge base
+```
+
+`ingest` builds a persistent Chroma index at `CHROMA_PATH` (default `./.chroma`). `ask`
+retrieves the nearest chunks and either answers **only** from them, with citations, or
+replies "I do not have enough information…" and offers a ticket — it never fabricates.
+Grounding is gated twice: a retrieval-score threshold and the model's own self-assessment
+(see [`docs/spec.md`](docs/spec.md) §6–7).
+
 ## Configuration
 
 All secrets are read from environment variables (or a local `.env`); nothing is hard-coded.
