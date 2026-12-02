@@ -8,6 +8,8 @@ dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
     "email-validator>=2.1",
+    "chromadb>=0.5",
+    "openai>=1.40",
 ]
 
 [project.optional-dependencies]
