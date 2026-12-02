@@ -4,22 +4,12 @@ import pytest
 
 from smartdesk.config import ConfigError, Settings, get_settings
 
-REQUIRED_ENV = {
-    "OPENAI_API_KEY": "sk-test",
-    "JIRA_BASE_URL": "https://novatech.atlassian.net",
-    "JIRA_EMAIL": "admin@novatech.example",
-    "JIRA_API_TOKEN": "token-123",
-    "JIRA_PROJECT_KEY": "SD",
-}
 
-
-def _set_all(monkeypatch: pytest.MonkeyPatch) -> None:
-    for key, value in REQUIRED_ENV.items():
+def test_returns_settings_with_defaults_when_env_present(
+    monkeypatch: pytest.MonkeyPatch, required_env: dict[str, str]
+) -> None:
+    for key, value in required_env.items():
         monkeypatch.setenv(key, value)
-
-
-def test_returns_settings_with_defaults_when_env_present(monkeypatch: pytest.MonkeyPatch) -> None:
-    _set_all(monkeypatch)
     settings = get_settings(env_file=None)
     assert isinstance(settings, Settings)
     assert settings.openai_api_key == "sk-test"
@@ -28,16 +18,21 @@ def test_returns_settings_with_defaults_when_env_present(monkeypatch: pytest.Mon
     assert settings.jira_project_key == "SD"
 
 
-def test_fails_fast_naming_a_single_missing_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    _set_all(monkeypatch)
+def test_fails_fast_naming_a_single_missing_key(
+    monkeypatch: pytest.MonkeyPatch, required_env: dict[str, str]
+) -> None:
+    for key, value in required_env.items():
+        monkeypatch.setenv(key, value)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     with pytest.raises(ConfigError) as exc:
         get_settings(env_file=None)
     assert "OPENAI_API_KEY" in str(exc.value)
 
 
-def test_fails_fast_listing_all_missing_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    for key in REQUIRED_ENV:
+def test_fails_fast_listing_all_missing_keys(
+    monkeypatch: pytest.MonkeyPatch, required_env: dict[str, str]
+) -> None:
+    for key in required_env:
         monkeypatch.delenv(key, raising=False)
     with pytest.raises(ConfigError) as exc:
         get_settings(env_file=None)
