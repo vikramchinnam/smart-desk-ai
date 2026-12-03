@@ -1,0 +1,402 @@
+[
+  {
+    "id": "it-01",
+    "question": "How do I reset my forgotten NovaTech password?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-password-reset"],
+    "reference_answer": "Reset it yourself from the Self-Service Password Portal at https://passwords.novatech.example: click Forgot Password, enter your employee ID, and complete the MFA prompt."
+  },
+  {
+    "id": "it-02",
+    "question": "What are the password complexity requirements?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-password-reset", "it-support-faq"],
+    "reference_answer": "At least 12 characters with one uppercase letter, one number, and one symbol."
+  },
+  {
+    "id": "it-03",
+    "question": "How long is my account locked after too many failed sign-in attempts?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-password-reset"],
+    "reference_answer": "Your account locks for 30 minutes after five failed attempts; call the IT Service Desk at ext. 2020 if you cannot wait."
+  },
+  {
+    "id": "it-04",
+    "question": "How do I connect to the NovaTech VPN?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-vpn-setup"],
+    "reference_answer": "Install the GlobalReach VPN client from the Software Center, enter gateway vpn.novatech.example, sign in with your NovaTech email and password, and approve the MFA prompt."
+  },
+  {
+    "id": "it-05",
+    "question": "My VPN says 'gateway unreachable' - what should I do?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-vpn-setup", "it-support-faq"],
+    "reference_answer": "Confirm you are on a stable network and your clock is set to automatic time; persistent failures should be raised with the IT Service Desk."
+  },
+  {
+    "id": "it-06",
+    "question": "How do I set up multi-factor authentication?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-mfa-setup"],
+    "reference_answer": "Install the NovaAuth app, sign in at account.novatech.example, choose Security > Set up MFA, scan the QR code, and enter the 6-digit code to confirm."
+  },
+  {
+    "id": "it-07",
+    "question": "I lost the phone with my authenticator app - how do I get back in?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-mfa-setup"],
+    "reference_answer": "Call the IT Service Desk at ext. 2020 to have MFA reset, then re-enrol NovaAuth on your new device; your one-time backup codes also let you in."
+  },
+  {
+    "id": "it-08",
+    "question": "How do I request a paid software licence?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-software-request"],
+    "reference_answer": "Raise a request at it.novatech.example/software with the title and business reason; your manager approves the cost and it appears in Software Center within one business day."
+  },
+  {
+    "id": "it-09",
+    "question": "Can I install software that isn't in the approved catalogue?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-software-request"],
+    "reference_answer": "No; unapproved software is not permitted. Request the title through the IT portal and the security team will review it for the catalogue."
+  },
+  {
+    "id": "it-10",
+    "question": "What is the target response time for a critical IT issue?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-escalation-contacts"],
+    "reference_answer": "Critical issues (production outage, security incident) have a 15-minute target first response via a call to ext. 2020."
+  },
+  {
+    "id": "it-11",
+    "question": "How do I set up my NovaTech email on my mobile phone?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-support-faq"],
+    "reference_answer": "Set up NovaTech email on mobile per the IT support FAQ."
+  },
+  {
+    "id": "it-12",
+    "question": "How do I get guest Wi-Fi access for a visitor?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-support-faq"],
+    "reference_answer": "Obtain visitor guest Wi-Fi access as described in the IT support FAQ."
+  },
+  {
+    "id": "it-13",
+    "question": "Can I use my personal laptop for NovaTech work?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-support-faq"],
+    "reference_answer": "Personal-laptop use for NovaTech work is governed by the IT support FAQ."
+  },
+  {
+    "id": "it-14",
+    "question": "What is NovaTech's data security and data classification policy?",
+    "category": "IT",
+    "answerable": true,
+    "relevant_doc_ids": ["it-data-security-policy"],
+    "reference_answer": "See the NovaTech Data Security Policy for how data is classified and protected."
+  },
+  {
+    "id": "hr-01",
+    "question": "How many casual leave days do I get per year?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-leave-policy"],
+    "reference_answer": "12 days of casual leave per calendar year, accrued monthly, requested at least two working days in advance."
+  },
+  {
+    "id": "hr-02",
+    "question": "How many sick leaves do I get and do they carry forward?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-leave-policy"],
+    "reference_answer": "8 days of paid sick leave per year; unused sick leave does not carry forward and is not encashable."
+  },
+  {
+    "id": "hr-03",
+    "question": "Can I carry forward and encash my earned leave?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-leave-policy"],
+    "reference_answer": "Earned leave accrues at 15 days/year, carries forward up to 30 days, and may be encashed on separation from the company."
+  },
+  {
+    "id": "hr-04",
+    "question": "How often is company policy reviewed and updated?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-conduct-and-workplace-faq"],
+    "reference_answer": "NovaTech policy is reviewed annually, with employees notified of significant changes."
+  },
+  {
+    "id": "hr-05",
+    "question": "Who should I contact about the Anti-Bribery and Anti-Corruption Policy?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-conduct-and-workplace-faq"],
+    "reference_answer": "Contact the Compliance Team for questions about the Anti-Bribery and Anti-Corruption Policy."
+  },
+  {
+    "id": "hr-06",
+    "question": "Can I combine compensatory off with other types of leave?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-leave-and-benefits-faq"],
+    "reference_answer": "Combining compensatory off with other leave is covered in the HR leave and benefits FAQ."
+  },
+  {
+    "id": "hr-07",
+    "question": "Do I need approval to work overtime on weekends or public holidays?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-leave-and-benefits-faq"],
+    "reference_answer": "Overtime approval for weekends and public holidays is covered in the HR leave and benefits FAQ."
+  },
+  {
+    "id": "hr-08",
+    "question": "What does the NovaTech code of conduct cover?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-code-of-conduct"],
+    "reference_answer": "See the NovaTech Code of Conduct for expected standards of workplace behaviour."
+  },
+  {
+    "id": "onb-01",
+    "question": "What do I need to do on my first day at NovaTech?",
+    "category": "Onboarding",
+    "answerable": true,
+    "relevant_doc_ids": ["onboarding-day-one"],
+    "reference_answer": "Collect your badge from 3rd-floor Reception, sign in to your pre-configured laptop and reset your password, meet your buddy, and complete mandatory training in your first week."
+  },
+  {
+    "id": "onb-02",
+    "question": "Where do I collect my access badge on my first day?",
+    "category": "Onboarding",
+    "answerable": true,
+    "relevant_doc_ids": ["onboarding-day-one"],
+    "reference_answer": "Collect your access badge from Reception on the 3rd floor."
+  },
+  {
+    "id": "onb-03",
+    "question": "When do I get my laptop as a new joiner?",
+    "category": "Onboarding",
+    "answerable": true,
+    "relevant_doc_ids": ["onboarding-equipment-allocation"],
+    "reference_answer": "Your laptop is ready at your desk (or shipped to remote joiners) on day one; if it hasn't arrived, your buddy raises a High-priority IT ticket."
+  },
+  {
+    "id": "onb-04",
+    "question": "What equipment do engineering new hires receive?",
+    "category": "Onboarding",
+    "answerable": true,
+    "relevant_doc_ids": ["onboarding-equipment-allocation"],
+    "reference_answer": "Engineering joiners get a 16-inch laptop (32 GB RAM), external monitor, dock, and headset."
+  },
+  {
+    "id": "onb-05",
+    "question": "How long do I have to enrol in health insurance after joining?",
+    "category": "Onboarding",
+    "answerable": true,
+    "relevant_doc_ids": ["onboarding-benefits-enrollment"],
+    "reference_answer": "You have 30 days from your start date to enrol; coverage is backdated to day one once you enrol."
+  },
+  {
+    "id": "onb-06",
+    "question": "How long is the probation period and when are the reviews?",
+    "category": "Onboarding",
+    "answerable": true,
+    "relevant_doc_ids": ["onboarding-probation-policy"],
+    "reference_answer": "Probation is six months, with a check-in at the end of month one and a formal review in month five."
+  },
+  {
+    "id": "onb-07",
+    "question": "What is the notice period during probation?",
+    "category": "Onboarding",
+    "answerable": true,
+    "relevant_doc_ids": ["onboarding-probation-policy"],
+    "reference_answer": "15 days on either side during probation, rising to 60 days after confirmation."
+  },
+  {
+    "id": "pay-01",
+    "question": "When is payday at NovaTech?",
+    "category": "Payroll",
+    "answerable": true,
+    "relevant_doc_ids": ["payroll-payday"],
+    "reference_answer": "Salaries are paid on the last working day of each month; if that falls on a weekend or holiday, pay is credited on the preceding working day."
+  },
+  {
+    "id": "pay-02",
+    "question": "When do I receive my payslip?",
+    "category": "Payroll",
+    "answerable": true,
+    "relevant_doc_ids": ["payroll-payday"],
+    "reference_answer": "Payslips are published to the Payroll portal within two working days of the pay date."
+  },
+  {
+    "id": "pay-03",
+    "question": "How do I submit my tax declaration?",
+    "category": "Payroll",
+    "answerable": true,
+    "relevant_doc_ids": ["payroll-tax-declaration"],
+    "reference_answer": "In the Payroll portal choose Tax > Declaration, enter planned investments and eligible expenses, save, and submit before the April cut-off."
+  },
+  {
+    "id": "pay-04",
+    "question": "When is the proof submission window for my tax declaration?",
+    "category": "Payroll",
+    "answerable": true,
+    "relevant_doc_ids": ["payroll-tax-declaration"],
+    "reference_answer": "Upload supporting proof during the January proof window; unproven declared amounts are reversed and recovered from February and March payslips."
+  },
+  {
+    "id": "pay-05",
+    "question": "How is my salary structured - what are the components?",
+    "category": "Payroll",
+    "answerable": true,
+    "relevant_doc_ids": ["payroll-salary-structure"],
+    "reference_answer": "Fixed pay splits into Basic (40%), HRA (20%), Special allowance (30%), and employer PF (10%), plus a variable annual performance bonus of 10-20%."
+  },
+  {
+    "id": "pay-06",
+    "question": "How does stock-option vesting work at NovaTech?",
+    "category": "Payroll",
+    "answerable": true,
+    "relevant_doc_ids": ["payroll-faq"],
+    "reference_answer": "Stock-option vesting is explained in the payroll FAQ."
+  },
+  {
+    "id": "pay-07",
+    "question": "How do I get a salary certificate or Form 16?",
+    "category": "Payroll",
+    "answerable": true,
+    "relevant_doc_ids": ["payroll-faq"],
+    "reference_answer": "Request a salary certificate or Form 16 as described in the payroll FAQ."
+  },
+  {
+    "id": "pay-08",
+    "question": "There is an error on my payslip - how do I get it corrected?",
+    "category": "Payroll",
+    "answerable": true,
+    "relevant_doc_ids": ["payroll-faq"],
+    "reference_answer": "Payslip-correction steps are described in the payroll FAQ."
+  },
+  {
+    "id": "neg-01",
+    "question": "Where do I park my car at the office?",
+    "category": "HR",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-02",
+    "question": "Is there visitor parking at the headquarters building?",
+    "category": "HR",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-03",
+    "question": "My monitor keeps flickering - how do I fix it?",
+    "category": "IT",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-04",
+    "question": "My laptop screen has dead pixels - how do I get it repaired?",
+    "category": "IT",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-05",
+    "question": "How do I connect to the office printer?",
+    "category": "IT",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-06",
+    "question": "How do I scan a document on the shared office printer?",
+    "category": "IT",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-07",
+    "question": "How do I book a business trip and apply for a visa?",
+    "category": "HR",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-08",
+    "question": "What is the per-diem allowance for international travel?",
+    "category": "HR",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-09",
+    "question": "What is the policy for relocating to another office?",
+    "category": "HR",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-10",
+    "question": "Can I request an internal transfer to the Singapore office?",
+    "category": "HR",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-11",
+    "question": "What are the gym timings in the office?",
+    "category": "HR",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-12",
+    "question": "Does the office have a nap room or on-site wellness facilities?",
+    "category": "HR",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  },
+  {
+    "id": "neg-13",
+    "question": "How do I reserve a meeting room for a team sync?",
+    "category": "IT",
+    "answerable": false,
+    "relevant_doc_ids": [],
+    "reference_answer": null
+  }
+]

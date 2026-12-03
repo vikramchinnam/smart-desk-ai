@@ -61,6 +61,20 @@ replies "I do not have enough information…" and offers a ticket — it never f
 Grounding is gated twice: a retrieval-score threshold and the model's own self-assessment
 (see [`docs/spec.md`](docs/spec.md) §6–7).
 
+## Evaluation
+
+Retrieval quality is measured against a doc-level-labelled gold set
+([`eval/gold_set.json`](eval/gold_set.json) — 50 questions, 37 answerable plus 13
+deliberately unanswerable negatives):
+
+```bash
+uv run smartdesk eval retrieval   # Hit@k and MRR per category and overall, at k in {1,3,5,10}
+```
+
+This reports the **dense baseline** — the control every later retrieval change (BM25
+hybrid, re-ranker) is measured against. The recorded numbers live in
+[`eval/BASELINE.md`](eval/BASELINE.md).
+
 ## Configuration
 
 All secrets are read from environment variables (or a local `.env`); nothing is hard-coded.
