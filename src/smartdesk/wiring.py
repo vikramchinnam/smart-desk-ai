@@ -17,16 +17,26 @@ from smartdesk.config import Settings
 from smartdesk.ingestion.embed import OpenAIEmbedder
 from smartdesk.ingestion.index import ChromaIndex
 from smartdesk.retrieval.dense import DenseRetriever
+from smartdesk.retrieval.hybrid import HybridRetriever
+from smartdesk.retrieval.sparse import SparseRetriever
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ticketing.jira_adapter import JiraAdapter
 
 
 def build_conversation(settings: Settings) -> Conversation:
-    """Wire the production adapters into a multi-turn :class:`Conversation`."""
+    """Wire the production adapters into a multi-turn :class:`Conversation`.
+
+    The retriever is the hybrid (dense + BM25, RRF): the T11 ladder (eval/BASELINE.md)
+    shows it strictly dominates the dense baseline on this corpus — perfect Hit@1/MRR@1
+    across every category — so it is the retained production tier. T is unchanged at 0.40
+    (re-fit on the hybrid confirms the same operating point; eval/THRESHOLD.md).
+    """
     embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
     index = ChromaIndex.persistent(settings.chroma_path)
+    dense = DenseRetriever(embedder=embedder, index=index)
+    retriever = HybridRetriever(dense, SparseRetriever(index.all_chunks()))
     deps = AgentDeps(
-        retriever=DenseRetriever(embedder=embedder, index=index),
+        retriever=retriever,
         answerer=OpenAIAnswerer(settings.openai_api_key, settings.openai_model),
         port=JiraAdapter(
             settings.jira_base_url,

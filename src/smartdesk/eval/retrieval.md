@@ -9,10 +9,11 @@ later retrieval change (hybrid T11, re-ranker T12) is measured against.
 ## Public interface (the seam)
 
 - `evaluate_retrieval(questions, retriever, k_values=K_VALUES, pool=50) -> RetrievalReport`
-- `format_report(report) -> str` — aligned terminal table.
+- `format_report(report, title="Dense retrieval baseline") -> str` — aligned terminal
+  table; `title` names the tier being scored.
 - `ranked_doc_ids(retriever, question, pool) -> list[str]` — the chunk→doc collapsing step.
 - `RetrievalReport` / `Metrics` — the result shapes; `Retriever` — the scored seam
-  (satisfied by `DenseRetriever`).
+  (satisfied by `DenseRetriever`, `SparseRetriever`, and `HybridRetriever`).
 
 ## Why it's shaped this way
 
@@ -30,9 +31,13 @@ values are read off that one ranking — one retrieval per question.
 ## How to use
 
 ```bash
-smartdesk eval retrieval            # against the persistent ./.chroma index
+smartdesk eval retrieval                       # dense control, against ./.chroma
+smartdesk eval retrieval --retriever hybrid    # score a ladder tier (dense/sparse/hybrid)
 smartdesk eval retrieval --gold path/to/gold_set.json
 ```
+
+The measured ladder (dense → +BM25 → +hybrid) and the retention decision live in
+[`eval/BASELINE.md`](../../../eval/BASELINE.md).
 
 ## How it's verified
 

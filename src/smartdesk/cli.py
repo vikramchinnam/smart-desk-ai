@@ -5,8 +5,8 @@ adapters (OpenAI embeddings/chat + a persistent ChromaDB index), and delegates. 
 exposes ``check``, ``version``, ``ingest`` (build the index from the knowledge base),
 ``ask`` (answer a question with citations, or refuse), ``escalate`` (create a support
 ticket, human-in-the-loop), ``status`` (list the tickets raised by an email, scoped
-strictly to it), ``eval`` (``retrieval`` scores the dense retriever against the gold set;
-``threshold`` sweeps the escalation threshold T), ``chat`` (the multi-turn LangGraph
+strictly to it), ``eval`` (``retrieval`` scores a retriever tier — dense / sparse / hybrid — against
+the gold set; ``threshold`` sweeps the escalation threshold T), ``chat`` (the multi-turn LangGraph
 conversation that routes across all three flows), and ``serve`` (run the FastAPI backend
 that exposes that same conversation over HTTP for the Streamlit UI).
 """
@@ -21,7 +21,7 @@ from smartdesk.agent.escalate import confirm_and_create
 from smartdesk.agent.status import lookup_tickets, render_status
 from smartdesk.config import ConfigError, Settings, get_settings
 from smartdesk.eval.gold import GoldSetError, load_gold_set
-from smartdesk.eval.retrieval import evaluate_retrieval, format_report
+from smartdesk.eval.retrieval import Retriever, evaluate_retrieval, format_report
 from smartdesk.eval.threshold import evaluate_threshold
 from smartdesk.eval.threshold import format_report as format_threshold_report
 from smartdesk.ingestion.embed import OpenAIEmbedder
@@ -29,6 +29,8 @@ from smartdesk.ingestion.index import ChromaIndex
 from smartdesk.ingestion.pipeline import ingest_kb
 from smartdesk.models import Category, Citation, Priority, TicketDraft
 from smartdesk.retrieval.dense import DenseRetriever
+from smartdesk.retrieval.hybrid import HybridRetriever
+from smartdesk.retrieval.sparse import SparseRetriever
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ticketing.jira_adapter import JiraAdapter
 from smartdesk.wiring import build_conversation
@@ -95,6 +97,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=_DEFAULT_GOLD,
         help=f"Gold-set JSON file (default: {_DEFAULT_GOLD}).",
     )
+    retrieval.add_argument(
+        "--retriever",
+        choices=["dense", "sparse", "hybrid"],
+        default="dense",
+        help="Retriever tier to score for the §6.2 ladder (default: dense, the control).",
+    )
     threshold = eval_sub.add_parser(
         "threshold",
         help="Sweep the escalation threshold T: precision/recall/hallucination/over-escalation.",
@@ -103,6 +111,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "--gold",
         default=_DEFAULT_GOLD,
         help=f"Gold-set JSON file (default: {_DEFAULT_GOLD}).",
+    )
+    threshold.add_argument(
+        "--retriever",
+        choices=["dense", "sparse", "hybrid"],
+        default="hybrid",
+        help="Retriever tier to tune T on (default: hybrid, the retained production tier).",
     )
     return parser
 
@@ -153,7 +167,7 @@ def _ingest(settings: Settings, kb_dir: str) -> int:
 def _ask(settings: Settings, question: str) -> int:
     embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
     index = ChromaIndex.persistent(settings.chroma_path)
-    retriever = DenseRetriever(embedder=embedder, index=index)
+    retriever = _build_retriever("hybrid", embedder, index)
     answerer = OpenAIAnswerer(settings.openai_api_key, settings.openai_model)
     result = answer_question(question, retriever, answerer)
     print(render_answer(result))
@@ -249,7 +263,25 @@ def _serve(host: str, port: int) -> int:
     return 0
 
 
-def _eval_retrieval(settings: Settings, gold_path: str) -> int:
+_RETRIEVER_TITLES = {
+    "dense": "Dense retrieval baseline",
+    "sparse": "Sparse (BM25) retrieval",
+    "hybrid": "Hybrid (dense + BM25, RRF) retrieval",
+}
+
+
+def _build_retriever(name: str, embedder: OpenAIEmbedder, index: ChromaIndex) -> Retriever:
+    """Assemble the retriever tier named on the command line (dense / sparse / hybrid)."""
+    dense = DenseRetriever(embedder=embedder, index=index)
+    if name == "dense":
+        return dense
+    sparse = SparseRetriever(index.all_chunks())
+    if name == "sparse":
+        return sparse
+    return HybridRetriever(dense, sparse)
+
+
+def _eval_retrieval(settings: Settings, gold_path: str, retriever_name: str) -> int:
     try:
         questions = load_gold_set(gold_path)
     except GoldSetError as exc:
@@ -257,13 +289,13 @@ def _eval_retrieval(settings: Settings, gold_path: str) -> int:
         return 1
     embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
     index = ChromaIndex.persistent(settings.chroma_path)
-    retriever = DenseRetriever(embedder=embedder, index=index)
+    retriever = _build_retriever(retriever_name, embedder, index)
     report = evaluate_retrieval(questions, retriever)
-    print(format_report(report))
+    print(format_report(report, title=_RETRIEVER_TITLES[retriever_name]))
     return 0
 
 
-def _eval_threshold(settings: Settings, gold_path: str) -> int:
+def _eval_threshold(settings: Settings, gold_path: str, retriever_name: str) -> int:
     try:
         questions = load_gold_set(gold_path)
     except GoldSetError as exc:
@@ -271,7 +303,7 @@ def _eval_threshold(settings: Settings, gold_path: str) -> int:
         return 1
     embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
     index = ChromaIndex.persistent(settings.chroma_path)
-    retriever = DenseRetriever(embedder=embedder, index=index)
+    retriever = _build_retriever(retriever_name, embedder, index)
     report = evaluate_threshold(questions, retriever)
     print(format_threshold_report(report))
     return 0
@@ -313,8 +345,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "chat":
             return _chat(settings)
         if args.eval_command == "threshold":
-            return _eval_threshold(settings, args.gold)
-        return _eval_retrieval(settings, args.gold)
+            return _eval_threshold(settings, args.gold, args.retriever)
+        return _eval_retrieval(settings, args.gold, args.retriever)
 
     parser.print_help()
     return 0

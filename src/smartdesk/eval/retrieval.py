@@ -119,10 +119,14 @@ def evaluate_retrieval(
     )
 
 
-def format_report(report: RetrievalReport) -> str:
-    """Render a :class:`RetrievalReport` as an aligned terminal table."""
+def format_report(report: RetrievalReport, title: str = "Dense retrieval baseline") -> str:
+    """Render a :class:`RetrievalReport` as an aligned terminal table.
+
+    ``title`` names the retriever tier being scored (dense / sparse / hybrid) so the same
+    renderer labels every rung of the §6.2 ladder.
+    """
     lines = [
-        f"Dense retrieval baseline — {report.scored} answerable questions scored "
+        f"{title} — {report.scored} answerable questions scored "
         f"({report.unanswerable} unanswerable negatives excluded).",
     ]
 

@@ -75,3 +75,15 @@ GAPS negatives 0.26–0.40 — so there is a clean knee:
 
 T is a per-tier quantity: **re-run this sweep and re-fit T** when the BM25 hybrid (T11) and
 the cross-encoder re-ranker (T12) change the score distribution.
+
+## Re-fit on the hybrid tier (T11) — T unchanged at 0.40
+
+The hybrid (dense + BM25, RRF — now the production retriever, see eval/BASELINE.md) is the
+retained tier, so T is re-fit on it: `smartdesk eval threshold --retriever hybrid`. The
+sweep chooses the **same T = 0.40** at the **same operating point** (precision 0.929, recall
+1.000, F1 0.963, hallucination 0.000, over-escalation 0.027). This is expected: the hybrid
+reports each chunk's dense cosine as its score and only reorders results, so the top-1
+confidence distribution the gate thresholds on is essentially the dense one. The curve
+*below* the knee is gentler (e.g. recall 0.923 at T=0.38 vs the dense 0.846) because fusion
+promotes the right chunk on a few questions, but the chosen knee and its safety guarantee
+are identical. No gate change was needed.

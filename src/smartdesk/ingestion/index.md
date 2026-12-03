@@ -16,6 +16,9 @@ so callers work in terms of `Chunk` / `ChunkMetadata`.
 - `add(chunks, embeddings)` — upsert with stable ids `"<doc_id>::<ordinal-within-doc>"`.
 - `query(embedding, k) -> list[(text, ChunkMetadata, cosine_similarity)]`.
 - `count() -> int`.
+- `all_chunks() -> list[(text, ChunkMetadata)]` — the whole corpus, read in one call so a
+  sparse/BM25 index (`retrieval/sparse.py`) can compute term statistics in memory. Order is
+  Chroma's and not meaningful.
 
 ## Why it's shaped this way
 
