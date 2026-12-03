@@ -5,9 +5,10 @@ adapters (OpenAI embeddings/chat + a persistent ChromaDB index), and delegates. 
 exposes ``check``, ``version``, ``ingest`` (build the index from the knowledge base),
 ``ask`` (answer a question with citations, or refuse), ``escalate`` (create a support
 ticket, human-in-the-loop), ``status`` (list the tickets raised by an email, scoped
-strictly to it), ``eval`` (``retrieval`` scores a retriever tier — dense / sparse / hybrid — against
-the gold set; ``threshold`` sweeps the escalation threshold T), ``chat`` (the multi-turn LangGraph
-conversation that routes across all three flows), and ``serve`` (run the FastAPI backend
+strictly to it), ``eval`` (``retrieval`` scores a retriever tier — dense / sparse / hybrid /
+rerank — against the gold set; ``threshold`` sweeps the escalation threshold T), ``chat``
+(the multi-turn LangGraph conversation that routes across all three flows), and ``serve``
+(run the FastAPI backend
 that exposes that same conversation over HTTP for the Streamlit UI).
 """
 
@@ -30,6 +31,7 @@ from smartdesk.ingestion.pipeline import ingest_kb
 from smartdesk.models import Category, Citation, Priority, TicketDraft
 from smartdesk.retrieval.dense import DenseRetriever
 from smartdesk.retrieval.hybrid import HybridRetriever
+from smartdesk.retrieval.rerank import LexicalReranker, RerankRetriever
 from smartdesk.retrieval.sparse import SparseRetriever
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ticketing.jira_adapter import JiraAdapter
@@ -99,7 +101,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     retrieval.add_argument(
         "--retriever",
-        choices=["dense", "sparse", "hybrid"],
+        choices=["dense", "sparse", "hybrid", "rerank"],
         default="dense",
         help="Retriever tier to score for the §6.2 ladder (default: dense, the control).",
     )
@@ -114,7 +116,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     threshold.add_argument(
         "--retriever",
-        choices=["dense", "sparse", "hybrid"],
+        choices=["dense", "sparse", "hybrid", "rerank"],
         default="hybrid",
         help="Retriever tier to tune T on (default: hybrid, the retained production tier).",
     )
@@ -267,18 +269,22 @@ _RETRIEVER_TITLES = {
     "dense": "Dense retrieval baseline",
     "sparse": "Sparse (BM25) retrieval",
     "hybrid": "Hybrid (dense + BM25, RRF) retrieval",
+    "rerank": "Hybrid + cross-encoder re-ranker",
 }
 
 
 def _build_retriever(name: str, embedder: OpenAIEmbedder, index: ChromaIndex) -> Retriever:
-    """Assemble the retriever tier named on the command line (dense / sparse / hybrid)."""
+    """Assemble the retriever tier named on the command line (dense / sparse / hybrid / rerank)."""
     dense = DenseRetriever(embedder=embedder, index=index)
     if name == "dense":
         return dense
     sparse = SparseRetriever(index.all_chunks())
     if name == "sparse":
         return sparse
-    return HybridRetriever(dense, sparse)
+    hybrid = HybridRetriever(dense, sparse)
+    if name == "hybrid":
+        return hybrid
+    return RerankRetriever(hybrid, LexicalReranker())
 
 
 def _eval_retrieval(settings: Settings, gold_path: str, retriever_name: str) -> int:

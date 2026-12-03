@@ -87,3 +87,14 @@ confidence distribution the gate thresholds on is essentially the dense one. The
 *below* the knee is gentler (e.g. recall 0.923 at T=0.38 vs the dense 0.846) because fusion
 promotes the right chunk on a few questions, but the chosen knee and its safety guarantee
 are identical. No gate change was needed.
+
+## Re-fit on the re-ranker tier (T12) — T unchanged at 0.40
+
+The cross-encoder re-ranker (`retrieval/rerank.py`) was also re-fit for completeness, even
+though it is **not retained** (it regresses the hybrid on the retrieval eval — see
+eval/BASELINE.md): `smartdesk eval threshold --retriever rerank`. The sweep again chooses the
+**same T = 0.40** at the **same operating point** (precision 0.929, recall 1.000, F1 0.963,
+hallucination 0.000, over-escalation 0.027). This is expected for the same reason as the
+hybrid: the re-ranker carries each chunk's dense cosine and only reorders, so the top-1
+confidence the gate reads is unchanged at the knee. So escalation would be unaffected either
+way — the decision to drop the re-ranker rests entirely on the retrieval ladder, not on T.
