@@ -17,7 +17,7 @@ document can be malformed.
 | `test_parse_json_builds_a_faq_doc_one_section_per_pair` | A JSON Q&A file becomes a `faq` doc; each pair chunks into one citable section (question → `section`, answer → body). |
 | `test_parse_json_rejects_missing_key_and_bad_json` | Missing `qa` or invalid JSON raises `ParseError`. |
 | `test_parse_kb_walks_directory_and_derives_source` | `parse_kb` finds `*.md` recursively, ignores non-content, and derives a POSIX `source` path relative to the KB root (stable Citations). |
-| `test_parse_kb_dispatches_by_extension_and_skips_pdfs` | `.md` + `.json` are parsed; committed PDFs are skipped (parsing is ticket T4), not errored. |
+| `test_parse_kb_dispatches_markdown_and_json_by_extension` | `.md` + `.json` are routed to their parsers by extension (PDF handling is covered in `test_pdf.py`). |
 | `test_parse_kb_skips_markdown_without_front_matter` | Prose docs with no front-matter (`SOURCES.md`, `GAPS.md`) are treated as documentation and skipped. |
 
 Uses pytest's `tmp_path` so the directory-walk tests touch a throwaway filesystem, never

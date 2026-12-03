@@ -9,10 +9,13 @@ Two source formats are supported, both carrying the
   rendered as a ``## question`` section so the existing section chunker yields one
   citable chunk per pair.
 
+* **PDF** — prose policies. PDFs carry no front-matter, so their metadata is derived from
+  the file's location: the domain comes from its top-level folder under ``kb/`` (``it`` →
+  IT, ``hr`` → HR, …), the ``doc_id`` from the folder + filename, the title from the first
+  line of extracted text, and ``doc_type`` defaults to ``policy``.
+
 The ``source`` is derived from the file's path relative to the knowledge-base root so
-citations point back at a stable, human-readable location. PDFs may be committed to the
-knowledge base for format diversity but are not parsed here yet (see ticket T4); they are
-skipped by :func:`parse_kb`.
+citations point back at a stable, human-readable location.
 """
 
 import json
@@ -24,6 +27,12 @@ from smartdesk.models import DocType, Domain
 
 _REQUIRED_KEYS = ("doc_id", "title", "domain", "doc_type")
 _FENCE = "---"
+_DOMAIN_BY_FOLDER = {
+    "it": Domain.IT,
+    "hr": Domain.HR,
+    "onboarding": Domain.ONBOARDING,
+    "payroll": Domain.PAYROLL,
+}
 
 
 class ParseError(ValueError):
@@ -96,24 +105,59 @@ def parse_json(text: str, source: str) -> ParsedDoc:
         raise ParseError(f"{source}: invalid metadata: {exc}") from exc
 
 
+def parse_pdf(path: Path, source: str) -> ParsedDoc:
+    """Parse a PDF into a ``policy`` :class:`ParsedDoc`, deriving metadata from its path.
+
+    Raises:
+        ParseError: if the PDF is not under a recognised domain folder (``it``, ``hr``,
+            ``onboarding``, ``payroll``).
+    """
+    folder = source.split("/", 1)[0]
+    domain = _DOMAIN_BY_FOLDER.get(folder)
+    if domain is None or "/" not in source:
+        raise ParseError(
+            f"{source}: a PDF must live under a domain folder "
+            f"({', '.join(_DOMAIN_BY_FOLDER)}) so its domain can be derived"
+        )
+    import pymupdf
+
+    with pymupdf.open(path) as pdf:  # type: ignore[no-untyped-call]  # pymupdf ships no stubs
+        text = "\n".join(page.get_text() for page in pdf).strip()
+    stem = Path(source).stem
+    first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+    return ParsedDoc(
+        doc_id=f"{folder}-{stem}",
+        title=first_line or stem.replace("-", " ").title(),
+        domain=domain,
+        doc_type=DocType.POLICY,
+        source=source,
+        body=text,
+    )
+
+
 def parse_kb(kb_dir: Path | str) -> list[ParsedDoc]:
     """Parse every content document under ``kb_dir`` (recursively), sorted by path.
 
-    Markdown (with front-matter) and JSON Q&A files are parsed. Skipped: committed PDFs
-    (parsed in a later slice), and Markdown prose with no front-matter fence — that is
-    documentation (e.g. ``SOURCES.md``, ``GAPS.md``), not knowledge-base content.
-    Markdown that *does* start a front-matter block but is malformed still raises.
+    Markdown (with front-matter), JSON Q&A, and PDF files are parsed. Skipped: Markdown
+    prose with no front-matter fence — that is documentation (e.g. ``SOURCES.md``,
+    ``GAPS.md``), not knowledge-base content. Markdown that *does* start a front-matter
+    block but is malformed still raises.
     """
     root = Path(kb_dir)
     docs: list[ParsedDoc] = []
     for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
         suffix = path.suffix.lower()
-        if not path.is_file() or suffix not in (".md", ".json"):
-            continue  # directories, committed PDFs, etc.
+        source = path.relative_to(root).as_posix()
+        if suffix == ".pdf":
+            docs.append(parse_pdf(path, source))
+            continue
+        if suffix not in (".md", ".json"):
+            continue
         text = path.read_text(encoding="utf-8")
         if suffix == ".md" and not text.lstrip("﻿").lstrip().startswith(_FENCE):
             continue  # Markdown without front-matter is documentation, not content
-        source = path.relative_to(root).as_posix()
         docs.append((parse_json if suffix == ".json" else parse_markdown)(text, source=source))
     return docs
 

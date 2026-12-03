@@ -1,22 +1,27 @@
 # `test_chunk.py`
 
-**Seam under test:** `chunk_doc()` in [`chunk.py`](../src/smartdesk/ingestion/chunk.md).
+**Seam under test:** the type-aware `chunk_doc()` router in
+[`chunk.py`](../src/smartdesk/ingestion/chunk.md).
 
 ## Why we need these tests
 
-Chunk boundaries decide what a Citation can point at and what the retriever can match.
-These tests pin the section-aware splitting rules and prove metadata survives onto every
-chunk.
+The router cuts each `doc_type` differently, and each strategy exists to protect
+retrievability for that shape. These tests pin one strategy each, so a change to one
+routing path can't silently break another.
 
 | Test | Why it exists / what it catches |
 |---|---|
-| `test_chunk_doc_splits_on_level_two_headings` | Each `## ` heading starts a new chunk; the heading text becomes the chunk's `section`. |
-| `test_chunk_doc_carries_document_metadata_onto_each_chunk` | `doc_id`, `title`, `domain`, `source` ride onto every chunk — without this an answer can't attribute itself. |
-| `test_chunk_doc_treats_headingless_body_as_one_section` | A flat document becomes a single `section=None` chunk, not zero chunks. |
-| `test_chunk_doc_keeps_preamble_before_first_heading` | Text before the first heading isn't dropped — it's a leading section-less chunk. |
+| `test_procedure_is_one_whole_chunk` | `procedure` → a single chunk; numbered steps are never split across chunks. |
+| `test_faq_is_one_chunk_per_pair` | `faq` → one chunk per `## question`, cited by the question. |
+| `test_policy_small_sections_are_one_chunk_each` | `policy` → one chunk per short `## ` section, heading carried as `section`. |
+| `test_policy_large_section_is_split_with_overlap` | A long policy section splits into ≥2 windows that **overlap** and lose no content — a boundary-straddling passage stays retrievable. |
+| `test_table_yields_row_chunks_and_a_whole_table_chunk` | `table` → one serialized sentence per data row **plus** a whole-table chunk keeping the raw Markdown. |
+| `test_every_chunk_carries_citable_metadata` | Every chunk, whatever the strategy, carries `doc_id`/`domain`/`doc_type`/`source`. |
 
 ## How to run
 
 ```bash
 uv run pytest tests/test_chunk.py -v
+# just the overlap case:
+uv run pytest tests/test_chunk.py -k overlap
 ```

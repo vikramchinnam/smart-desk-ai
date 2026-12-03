@@ -93,20 +93,18 @@ def test_parse_kb_walks_directory_and_derives_source(tmp_path: Path) -> None:
     assert docs[0].source == "it/password-reset.md"
 
 
-def test_parse_kb_dispatches_by_extension_and_skips_pdfs(tmp_path: Path) -> None:
+def test_parse_kb_dispatches_markdown_and_json_by_extension(tmp_path: Path) -> None:
     (tmp_path / "it").mkdir()
     (tmp_path / "hr").mkdir()
     (tmp_path / "it" / "password-reset.md").write_text(DOC, encoding="utf-8")
     (tmp_path / "hr" / "policy-faq.json").write_text(JSON_QA, encoding="utf-8")
-    # A PDF is committed for format diversity but parsing is deferred to T4; it must not
-    # break ingestion now.
-    (tmp_path / "hr" / "handbook.pdf").write_bytes(b"%PDF-1.4 not parsed yet")
 
     docs = parse_kb(tmp_path)
 
     by_id = {d.doc_id: d for d in docs}
     assert set(by_id) == {"it-password-reset", "hr-policy-faq"}
     assert by_id["hr-policy-faq"].source == "hr/policy-faq.json"
+    # PDF parsing has its own coverage in test_pdf.py.
 
 
 def test_parse_kb_skips_markdown_without_front_matter(tmp_path: Path) -> None:

@@ -2,32 +2,44 @@
 
 ## Responsibility
 
-Split a `ParsedDoc` into citable `Chunk`s. For the walking skeleton this is a single,
-section-aware splitter: the body is cut at each level-two (`## `) heading, and each
-section becomes one chunk carrying that heading as its `section` — so a retrieved chunk
-cites a precise place in a document. Text before the first heading is kept as a leading,
-section-less chunk.
+Split a `ParsedDoc` into citable `Chunk`s using a **type-aware chunk router** that
+dispatches on `doc_type` (docs/spec.md §6.1) — the best way to cut a document depends on
+its shape.
 
 ## Public interface (the seam)
 
 - `chunk_doc(doc: ParsedDoc) -> list[Chunk]`
-- `Chunk` — `text` + `ChunkMetadata` (the document's identity fields plus the `section`).
+- `Chunk` — `text` + `ChunkMetadata` (identity fields + the `section`).
+
+## Routing
+
+| `doc_type` | Strategy |
+|---|---|
+| `procedure` | **Whole document as one chunk** — numbered steps are never split apart. |
+| `faq` | **One chunk per `## question` section** — question and answer stay together. |
+| `policy` | **Heading-aware:** one chunk per `## ` section; a section longer than the word budget is split into **overlapping windows** so a passage straddling a boundary is still retrievable. |
+| `table` | **A whole-table chunk** (raw Markdown kept intact) **plus one serialized sentence per data row**, so a single-row lookup matches without parsing the whole table. |
 
 ## Why it's shaped this way
 
-Chunking by heading keeps each Citation pointed at a nameable section, and the metadata
-travels onto every chunk so a Grounded Answer can attribute itself. The type-aware chunk
-router in `docs/spec.md` §6.1 (different strategies per `doc_type`) is a later slice; this
-is the minimal splitter the tracer bullet needs.
+Each strategy protects retrievability for that shape: procedures stay whole so steps aren't
+orphaned; policy overlap stops a boundary-straddling passage from being lost; table rows
+become self-contained so "what's the SLA for a critical issue?" matches one row. Every
+chunk carries full `ChunkMetadata`, so it stays citable regardless of strategy.
+
+Section size is measured in **words** as a lightweight proxy for tokens (`_MAX_WORDS=350`,
+`_OVERLAP_WORDS=60` ≈ the spec's "~300–500 tokens, ~60-token overlap"); a real tokenizer is
+a later refinement.
 
 ## How to use
 
 ```python
 from smartdesk.ingestion.chunk import chunk_doc
-chunks = chunk_doc(parsed_doc)
+chunks = chunk_doc(parsed_doc)   # routed by parsed_doc.doc_type
 ```
 
 ## How it's verified
 
-[`tests/test_chunk.py`](../../../tests/test_chunk.md) — heading splitting, metadata carried
-onto each chunk, headingless body as one section, and preamble-before-first-heading.
+[`tests/test_chunk.py`](../../../tests/test_chunk.md) — one test per routing strategy
+(whole / per-pair / heading-aware-with-overlap / row-serialized + whole-table) plus citable
+metadata on every chunk.

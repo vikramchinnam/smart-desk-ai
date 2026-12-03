@@ -15,7 +15,7 @@ executable form of those criteria, so the KB can't quietly fall below bar.
 | `test_at_least_thirty_entries_across_all_four_domains` | AC-1 — ≥30 chunks spanning IT, HR, Onboarding, Payroll. |
 | `test_every_doc_type_is_represented` | AC-2 — `policy`, `procedure`, `table`, `faq` all present. |
 | `test_mixed_source_formats_are_present` | AC-2 — `.md`, `.json`, and `.pdf` files all exist. |
-| `test_pdfs_are_committed_but_not_indexed_yet` | Boundary with T4 — ≥2 PDFs present, none indexed yet. |
+| `test_pdfs_are_parsed_and_chunked` | ≥2 PDFs present, all parsed (as `policy`) and chunked (the T4 behavior). |
 | `test_deliberate_gaps_are_documented` | AC-3 — `GAPS.md` lists ≥5 omitted topics. |
 
 > These read the real `kb/`, so they run offline (no embeddings/network) but are sensitive
