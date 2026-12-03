@@ -62,18 +62,25 @@ only variable is the retriever. Reproduce any rung with `smartdesk eval retrieva
   dense by Reciprocal Rank Fusion (`retrieval/hybrid.py`). BM25 influences only the
   *order*; each chunk keeps its dense cosine as its score, so the escalation gate's
   absolute-confidence signal is preserved (see hybrid.py).
-- Increment 2 — +cross-encoder re-ranker (T12) — not yet landed.
+- **Increment 2 — +cross-encoder re-ranker (T12).** A retrieve-then-rerank cascade
+  (`retrieval/rerank.py`): the hybrid supplies a candidate pool, the re-ranker re-scores
+  each (question, chunk) pair jointly and re-orders. The re-ranker is `LexicalReranker`, a
+  dependency-free, offline cross-encoder stand-in (query-coverage scoring) — same in-house
+  rationale as the hand-rolled BM25. Like BM25 it influences only the *order*; each chunk
+  keeps its dense cosine, so T is unaffected except insofar as the reorder changes top-1.
 
 ### Overall (n=37) — only the cells that move
 
-Everything already sits at 1.000 for Hit@3 and above, so the whole ladder is decided at
-rank 1. Date recorded: 2026-12-03 (`text-embedding-3-small`, 59 chunks / 20 docs).
+The dense/sparse/hybrid rungs are all 1.000 at Hit@3 and above, so those are decided at
+rank 1 — but the re-ranker pushes one question *below* rank 3, so Hit@3 now moves too and is
+shown. Date recorded: 2026-12-03 (`text-embedding-3-small`, 59 chunks / 20 docs).
 
-| Tier | Hit@1 | MRR@1 | MRR@3 | Onboarding Hit@1 | IT Hit@1 |
-|------|-------|-------|-------|------------------|----------|
-| Dense (control) | 0.973 | 0.973 | 0.982 | 0.857 | 1.000 |
-| Sparse (BM25) | 0.973 | 0.973 | 0.986 | **1.000** | 0.929 |
-| **Hybrid (dense+BM25, RRF)** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** |
+| Tier | Hit@1 | MRR@1 | Hit@3 | MRR@3 | Onboarding Hit@1 | IT Hit@1 |
+|------|-------|-------|-------|-------|------------------|----------|
+| Dense (control) | 0.973 | 0.973 | 1.000 | 0.982 | 0.857 | 1.000 |
+| Sparse (BM25) | 0.973 | 0.973 | 1.000 | 0.986 | **1.000** | 0.929 |
+| **Hybrid (dense+BM25, RRF)** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** |
+| Hybrid + re-ranker | 0.973 | 0.973 | _0.973_ | 0.978 | 0.857 | 1.000 |
 
 ### Δ vs the dense control and the retention decision
 
@@ -86,12 +93,25 @@ rank 1. Date recorded: 2026-12-03 (`text-embedding-3-small`, 59 chunks / 20 docs
   category to a perfect **Hit@1 = MRR@1 = 1.000** (overall Hit@1 +0.027, MRR@1 +0.027,
   MRR@3 +0.018 vs dense). It strictly dominates both the dense control and sparse with no
   regression anywhere, so the hybrid is now the production retriever (`wiring.py`).
-- **Threshold unchanged.** Re-fitting T on the hybrid tier (`smartdesk eval threshold
-  --retriever hybrid`, eval/THRESHOLD.md) lands on the same **T = 0.40** at the same
-  operating point (precision 0.929, recall 1.000, F1 0.963, hallucination 0.000), so no
-  gate change was needed — the hybrid only reorders results while preserving the dense
-  cosine the gate reads.
-- **Caveat.** This corpus is small (20 docs) and the baseline was already near-perfect, so
-  the absolute headroom was one Onboarding question. The hybrid closes it cleanly and costs
-  nothing on escalation; the re-ranker (T12) now has no retrieval-eval headroom left and
-  should be judged on MRR and on generation quality (T13) instead.
+- **Re-ranker regresses the hybrid — NOT RETAINED.** With the hybrid already perfect, the
+  re-ranker had zero headroom to gain and only risk to add, and the measurement bears that
+  out: it is strictly *worse* than the hybrid everywhere it differs (overall Hit@1 1.000 →
+  0.973, MRR@1 1.000 → 0.973, MRR@3 1.000 → 0.978) and it uniquely drops **Hit@3 to 0.973** —
+  below even the dense control's 1.000. The cause is the one Onboarding question: the hybrid
+  ranks its relevant doc #1, but a crude lexical re-rank promotes a different chunk with
+  higher literal query-term overlap, pushing the correct doc past rank 3 (recovered only at
+  k=5). This is the classic failure mode of a weak re-ranker discarding a strong first-stage
+  order. Per the evidence-over-defaults principle, **the re-ranker is dropped; the hybrid
+  stays the production retriever.** Reporting the negative result *is* the result.
+- **Threshold unchanged on both landed tiers.** Re-fitting T on the hybrid (`smartdesk eval
+  threshold --retriever hybrid`) and on the re-ranker (`--retriever rerank`) both land on the
+  same **T = 0.40** at the same operating point (precision 0.929, recall 1.000, F1 0.963,
+  hallucination 0.000, over-escalation 0.027; eval/THRESHOLD.md). Expected: every tier reports
+  the dense cosine as its score and only reorders, so the top-1 confidence the gate reads is
+  essentially the dense one. No gate change was needed at any rung.
+- **Caveat.** This corpus is small (20 docs) and the dense baseline was already near-perfect,
+  so the absolute headroom was a single Onboarding question. The hybrid closes it cleanly and
+  costs nothing on escalation. The re-ranker has no retrieval-eval headroom left to win and a
+  measured downside here; a neural cross-encoder behind the same seam might recover the lost
+  question, but on this corpus the honest call is to keep the hybrid and judge any re-ranker
+  on generation quality (T13), not on a saturated retrieval metric.

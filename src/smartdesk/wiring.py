@@ -28,8 +28,11 @@ def build_conversation(settings: Settings) -> Conversation:
 
     The retriever is the hybrid (dense + BM25, RRF): the T11 ladder (eval/BASELINE.md)
     shows it strictly dominates the dense baseline on this corpus — perfect Hit@1/MRR@1
-    across every category — so it is the retained production tier. T is unchanged at 0.40
-    (re-fit on the hybrid confirms the same operating point; eval/THRESHOLD.md).
+    across every category — so it is the retained production tier. The T12 cross-encoder
+    re-ranker was measured on top of it and **dropped**: with the hybrid already perfect it
+    only regressed the gold set, so it is not wired here (see eval/BASELINE.md). T is
+    unchanged at 0.40 (re-fit on the hybrid confirms the same operating point;
+    eval/THRESHOLD.md).
     """
     embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
     index = ChromaIndex.persistent(settings.chroma_path)
