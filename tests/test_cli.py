@@ -62,7 +62,18 @@ def test_render_answer_refusal_has_no_sources_section() -> None:
     assert "Sources" not in rendered
 
 
-@pytest.mark.parametrize("command", [["ingest"], ["ask", "how do I reset my password"]])
+def test_eval_without_subcommand_prints_usage_and_exits_nonzero(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = main(["eval"])
+    assert code != 0
+    assert "eval retrieval" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["ingest"], ["ask", "how do I reset my password"], ["eval", "retrieval"]],
+)
 def test_commands_fail_fast_without_config(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
