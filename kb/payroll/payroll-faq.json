@@ -1,0 +1,24 @@
+{
+  "doc_id": "payroll-faq",
+  "title": "NovaTech Payroll FAQ",
+  "domain": "Payroll",
+  "doc_type": "faq",
+  "qa": [
+    {
+      "question": "How does stock-option vesting work at NovaTech?",
+      "answer": "Stock options vest over four years with a one-year cliff: 25% vest after your first year, then the remaining options vest monthly over the next three years. Unvested options are forfeited if you leave."
+    },
+    {
+      "question": "There is an error on my payslip - how do I get it corrected?",
+      "answer": "Raise a query on the Payroll portal under Payslip Correction within 30 days of the pay date, describing the discrepancy. Payroll reviews corrections and adjusts them in the next monthly run."
+    },
+    {
+      "question": "When are annual appraisal increments paid?",
+      "answer": "Appraisal increments take effect from April each year and first appear in the April payslip. Any arrears for a delayed appraisal are paid as a lump sum in the month the increment is finalised."
+    },
+    {
+      "question": "How do I get a salary certificate or Form 16?",
+      "answer": "Download salary certificates any time from the Payroll portal under Documents. Form 16 for the previous financial year is published to the same place by mid-June."
+    }
+  ]
+}

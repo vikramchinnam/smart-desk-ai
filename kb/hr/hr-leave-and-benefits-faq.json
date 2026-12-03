@@ -1,0 +1,48 @@
+{
+  "doc_id": "hr-leave-and-benefits-faq",
+  "title": "NovaTech HR FAQ — Leave & Benefits",
+  "domain": "HR",
+  "doc_type": "faq",
+  "qa": [
+    {
+      "question": "What happens if I forget to apply for compensatory off in the leave management system after getting email approval?",
+      "answer": "If you forget to apply for compensatory off in the leave management system after getting email approval, your leave will not be officially recorded or approved. It is essential to complete the process in the leave management system to ensure your compensatory off is recognized and can be availed."
+    },
+    {
+      "question": "Can I avail compensatory off before it is approved in the leave management system?",
+      "answer": "No, you must wait for your compensatory off to be approved in NovaTech’s leave management system before availing it. This ensures that your leave is properly documented and authorized."
+    },
+    {
+      "question": "What are the benefits of NovaTech's work-life balance policy for employees?",
+      "answer": "NovaTech's work-life balance policy benefits employees by reducing stress, preventing burnout, and promoting overall well-being. By encouraging efficient task management within regular hours and fairly acknowledging extra work, NovaTech fosters a positive and productive workplace."
+    },
+    {
+      "question": "How does following the Anti-Bribery & Corruption Policy benefit NovaTech?",
+      "answer": "By following the Anti-Bribery & Corruption Policy, NovaTech ensures compliance with legal standards, protects its reputation, and fosters trust among employees, clients, and partners."
+    },
+    {
+      "question": "Can you explain how ethical business practices benefit NovaTech's stakeholders?",
+      "answer": "Ethical business practices benefit NovaTech's stakeholders by fostering trust, reducing risks, and enhancing NovaTech's reputation. This leads to stronger partnerships, increased loyalty, and long-term success for both NovaTech and its stakeholders."
+    },
+    {
+      "question": "Is it possible to combine compensatory off with other types of leave?",
+      "answer": "Yes, you can combine compensatory off with other types of leave, but it cannot be clubbed with more than two types of leave at a time, such as casual leave or earned leave."
+    },
+    {
+      "question": "Do public holidays have a different overtime calculation?",
+      "answer": "Yes, overtime for work performed on public holidays is calculated separately and requires prior approval, according to company policy."
+    },
+    {
+      "question": "Do I need approval to work overtime on weekends or public holidays?",
+      "answer": "Yes, working overtime on weekends or public holidays requires prior approval according to company policy."
+    },
+    {
+      "question": "What are the benefits of maintaining a high-performing workplace?",
+      "answer": "Maintaining a high-performing workplace leads to increased productivity, higher employee satisfaction, better collaboration, and improved business outcomes. It also helps attract and retain top talent, contributing to the long-term success of the organization."
+    },
+    {
+      "question": "What are the benefits of exceeding client expectations in business relationships?",
+      "answer": "Exceeding client expectations can lead to increased client loyalty, positive word-of-mouth referrals, and a stronger reputation in the market. Satisfied clients are more likely to return for future business and recommend NovaTech to others, which can drive growth and long-term success."
+    }
+  ]
+}
