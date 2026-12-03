@@ -15,8 +15,10 @@ A refusal uses the exact phrase "I do not have enough information", carries no c
 and offers a ticket. An answer pairs the model's prose with citations derived **in code**
 from the chunks actually used (never invented by the model).
 
-``min_score`` is a provisional baseline; docs/spec.md §8.2 tunes it with a threshold
-sweep in a later slice.
+``min_score`` defaults to the ``T`` tuned by the threshold sweep (docs/spec.md §8.2, see
+smartdesk.eval.threshold and eval/THRESHOLD.md): on the dense baseline T=0.40 maximises
+escalation F1, leaving zero score-gate hallucination at 2.7% over-escalation. Re-fit this
+per retrieval tier once the re-ranker lands.
 """
 
 import re
@@ -32,7 +34,8 @@ REFUSAL = (
     "Would you like me to raise a support ticket so a human can help?"
 )
 DEFAULT_K = 5
-DEFAULT_MIN_SCORE = 0.25
+# T tuned by the threshold sweep on the dense baseline (eval/THRESHOLD.md).
+DEFAULT_MIN_SCORE = 0.40
 
 # Inline citation marker the model is asked to emit, e.g. "...reset it [1]." The number
 # is the 1-based position of the passage in the context block (see prompts.format_context).

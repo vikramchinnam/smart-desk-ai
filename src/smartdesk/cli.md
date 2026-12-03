@@ -14,6 +14,8 @@ ChromaDB index), and delegates.
 | `smartdesk version` | print the installed version |
 | `smartdesk ingest [--kb DIR]` | build the persistent index from the Knowledge Base |
 | `smartdesk ask QUESTION…` | answer from the KB with Citations, or refuse |
+| `smartdesk eval retrieval [--gold PATH]` | score dense retrieval: Hit@k / MRR |
+| `smartdesk eval threshold [--gold PATH]` | sweep the escalation threshold T |
 
 ## Public interface (the seam)
 
