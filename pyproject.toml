@@ -17,6 +17,7 @@ dev = [
     "pytest>=8",
     "mypy>=1.10",
     "ruff>=0.6",
+    "fpdf2>=2.7",   # tooling: generate the committed sample PDFs (scripts/build_pdf_kb.py)
 ]
 
 [project.scripts]

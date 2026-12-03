@@ -1,0 +1,32 @@
+{
+  "doc_id": "it-support-faq",
+  "title": "NovaTech IT Support FAQ",
+  "domain": "IT",
+  "doc_type": "faq",
+  "qa": [
+    {
+      "question": "How do I connect to guest Wi-Fi for a visitor?",
+      "answer": "Select the NovaTech-Guest network and open any web page. Enter your NovaTech email on the splash screen to generate a 24-hour guest code you can share with your visitor. Guest Wi-Fi is isolated from internal systems."
+    },
+    {
+      "question": "How do I set up my NovaTech email on my mobile phone?",
+      "answer": "Install the Outlook mobile app, choose Add Account, and sign in with your NovaTech email and password. Approve the NovaAuth prompt. Company mail requires the device to have a screen lock enabled."
+    },
+    {
+      "question": "What are the password requirements at NovaTech?",
+      "answer": "Passwords must be at least 12 characters and include one uppercase letter, one number, and one symbol. They expire every 180 days and cannot repeat your last five passwords."
+    },
+    {
+      "question": "My VPN says 'gateway unreachable' - what should I do?",
+      "answer": "Confirm you are on a stable internet connection and that your device clock is set to automatic. Restart the GlobalReach client and reconnect. If it still fails, raise a High-priority ticket on the IT portal."
+    },
+    {
+      "question": "Can I use a personal laptop for NovaTech work?",
+      "answer": "Personal laptops may only access webmail and the guest network. Access to internal systems and file shares requires a NovaTech-managed device, which you can request through the IT portal."
+    },
+    {
+      "question": "How do I request a second monitor or docking station?",
+      "answer": "Raise a hardware request on the IT portal under Equipment. Standard peripherals such as a second monitor, keyboard, mouse, and dock are approved by your manager and delivered within three business days."
+    }
+  ]
+}
