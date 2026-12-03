@@ -119,6 +119,29 @@ user from typing a colleague's email; ownership verification (email-OTP / SSO) i
 documented, deferred limitation — the seam is built so a verification step can be inserted
 before the read path without touching the agent.
 
+## Conversation (multi-turn)
+
+The three flows above are also reachable through one multi-turn conversation, orchestrated
+with **LangGraph** (spec §7.4):
+
+```bash
+uv run smartdesk chat
+# you> how do I set up the VPN?            -> grounded answer with sources
+# you> that didn't help, raise a ticket    -> asks your email (once), drafts the ticket
+# you> you@novatech.example                -> shows the draft
+# you> yes                                 -> creates it (human-in-the-loop), returns the id
+# you> what's the status of my tickets?    -> lists your own, scoped to that email
+```
+
+A single `ingest` node captures the Employee's email once and a conditional edge routes each
+turn to one flow (answer / escalate / status) — or to a graceful canned reply for greetings
+and out-of-scope messages, which never retrieve or fabricate. Context is carried across
+turns: the human-in-the-loop confirmation and multi-ticket selection each span two turns,
+interpreted against what SmartDesk last asked rather than re-classified. The
+[`Conversation`](src/smartdesk/agent/conversation.md) object owns all session memory, so the
+same object can sit behind a FastAPI/Streamlit UI later. See
+[`src/smartdesk/agent/`](src/smartdesk/agent/) (`intents`, `nodes`, `graph`, `conversation`).
+
 ## Configuration
 
 All secrets are read from environment variables (or a local `.env`); nothing is hard-coded.

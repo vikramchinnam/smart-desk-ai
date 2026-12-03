@@ -1,0 +1,32 @@
+# `conversation.py`
+
+## Responsibility
+
+The conversation facade — one object an Employee talks to across many turns (spec §7.4) —
+and the single owner of the session's memory.
+
+## Public interface (the seam)
+
+- `Conversation(deps: AgentDeps)` — a stateful multi-turn session.
+  - `send(message) -> Reply` — advance the conversation one turn and return SmartDesk's
+    reply.
+  - `email` — the self-asserted email established this session, if any (spec §9).
+- `Reply` — one turn's response: `text` plus `citations` (empty unless it's an answer).
+
+## Why it's shaped this way
+
+The [graph](graph.md) is a pure state-in/state-out function; the facade is the one place
+that *remembers* — it holds the email, any `pending` state, the running history, and the
+last question, and threads them through the graph on each `send`. Concentrating memory here
+(rather than in a LangGraph checkpointer) keeps the session easy to reason about and test,
+and leaves domain models in process memory rather than serialised. `citations` are reseeded
+empty each turn, so they never leak from an answer turn into a later reply.
+
+This is the seam the CLI (`smartdesk chat`) drives today; a FastAPI/Streamlit surface (T10)
+can sit in front of the very same object without change.
+
+## How it's verified
+
+[`tests/test_graph.py`](../../../tests/test_graph.md) drives whole conversations through
+`send`, and [`tests/test_cli.py`](../../../tests/test_cli.md) covers the `chat` loop against
+a fake conversation.

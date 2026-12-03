@@ -2,8 +2,9 @@
 
 ## Responsibility
 
-The prompts for grounded answering, plus a helper to render retrieved chunks into a
-numbered context block.
+The prompts and canned replies for the agent: grounded answering, intent routing, and the
+deterministic smalltalk / out-of-scope messages, plus a helper to render retrieved chunks
+into a numbered context block.
 
 ## Public interface
 
@@ -13,6 +14,10 @@ numbered context block.
 - `INSUFFICIENT_CONTEXT` — the exact sentinel sentence. The grounding gate's `_declines()`
   detects it, so it **must stay in sync** with the sentence embedded in `SYSTEM_PROMPT`
   (they are built from the one constant to keep them aligned).
+- `INTENT_SYSTEM_PROMPT` — the router prompt ([`intents.py`](intents.md)): classify a turn
+  into exactly one `Intent` label and reply with the label only.
+- `SMALLTALK_REPLY` / `OUT_OF_SCOPE_REPLY` — fixed canned replies for greetings and
+  off-topic messages. Never model output, so they cannot hallucinate (spec §10).
 - `format_context(chunks) -> str` — renders chunks as `[1] (Title — Section)\n<text>` …
 
 ## Why it's shaped this way

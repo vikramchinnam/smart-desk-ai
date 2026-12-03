@@ -30,3 +30,15 @@ _Avoid_: Issue, case, request
 **Ticket Draft**:
 A proposed Support Ticket — the Employee's email, summary, and description (category and priority optional) — assembled and shown for review before anything is created. Its mandatory fields are guaranteed present by construction, and a ticket is created from it only after the Employee explicitly confirms (human-in-the-loop); SmartDesk never creates one silently.
 _Avoid_: Draft ticket, pending ticket
+
+**Conversation**:
+A single multi-turn exchange between an Employee and SmartDesk, orchestrated by the LangGraph agent. It routes each turn to one flow (Grounded Answer, Escalation, or ticket status), remembers the Employee's email for its duration (the **Session**), and carries context across turns (a confirmation or a ticket choice spans turns). The `Conversation` object owns all session state.
+_Avoid_: Chat, thread, dialogue
+
+**Session**:
+The lifespan of one Conversation, within which the Employee's self-asserted email is established once and reused. Ticket status lookups are bound to the Session's email; changing identity requires explicitly re-entering an email. No memory persists across Sessions (cross-session memory is deferred).
+_Avoid_: Login, connection
+
+**Intent**:
+Which flow a single Conversation turn belongs to — one of: answer (a Knowledge Base question), escalate (raise a Support Ticket), status (check raised tickets), smalltalk (greetings), or out-of-scope. The LangGraph router classifies each turn into exactly one Intent before dispatching it.
+_Avoid_: Command, action, route

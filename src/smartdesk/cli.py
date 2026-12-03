@@ -5,9 +5,9 @@ adapters (OpenAI embeddings/chat + a persistent ChromaDB index), and delegates. 
 exposes ``check``, ``version``, ``ingest`` (build the index from the knowledge base),
 ``ask`` (answer a question with citations, or refuse), ``escalate`` (create a support
 ticket, human-in-the-loop), ``status`` (list the tickets raised by an email, scoped
-strictly to it), and ``eval`` (``retrieval`` scores the dense retriever against the gold
-set; ``threshold`` sweeps the escalation threshold T).
-Later slices add the LangGraph conversation.
+strictly to it), ``eval`` (``retrieval`` scores the dense retriever against the gold set;
+``threshold`` sweeps the escalation threshold T), and ``chat`` (the multi-turn LangGraph
+conversation that routes across all three flows).
 """
 
 import argparse
@@ -15,7 +15,10 @@ import sys
 
 from smartdesk import __version__
 from smartdesk.agent.answer import AskResult, OpenAIAnswerer, answer_question
+from smartdesk.agent.conversation import Conversation, Reply
 from smartdesk.agent.escalate import confirm_and_create
+from smartdesk.agent.intents import OpenAIIntentClassifier
+from smartdesk.agent.nodes import AgentDeps
 from smartdesk.agent.status import lookup_tickets, render_status
 from smartdesk.config import ConfigError, Settings, get_settings
 from smartdesk.eval.gold import GoldSetError, load_gold_set
@@ -25,7 +28,7 @@ from smartdesk.eval.threshold import format_report as format_threshold_report
 from smartdesk.ingestion.embed import OpenAIEmbedder
 from smartdesk.ingestion.index import ChromaIndex
 from smartdesk.ingestion.pipeline import ingest_kb
-from smartdesk.models import Category, Priority, TicketDraft
+from smartdesk.models import Category, Citation, Priority, TicketDraft
 from smartdesk.retrieval.dense import DenseRetriever
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ticketing.jira_adapter import JiraAdapter
@@ -74,6 +77,10 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     status.add_argument("--email", required=True, help="Reporter email (self-asserted).")
 
+    sub.add_parser(
+        "chat", help="Start an interactive multi-turn conversation (routes across all flows)."
+    )
+
     evaluate = sub.add_parser("eval", help="Run an evaluation against the gold set.")
     eval_sub = evaluate.add_subparsers(dest="eval_command")
     retrieval = eval_sub.add_parser(
@@ -96,17 +103,29 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def render_answer(result: AskResult) -> str:
-    """Format an :class:`AskResult` for the terminal: answer plus sources, or the refusal."""
-    if not result.answered:
-        return result.answer
-    lines = [result.answer, "", "Sources:"]
-    for citation in result.citations:
+def _render_sources(citations: list[Citation]) -> list[str]:
+    """Render citations as the "Sources:" block lines (empty if there are none)."""
+    if not citations:
+        return []
+    lines = ["", "Sources:"]
+    for citation in citations:
         where = citation.title
         if citation.section:
             where += f" > {citation.section}"
         lines.append(f"  - {where} ({citation.doc_id})")
-    return "\n".join(lines)
+    return lines
+
+
+def render_answer(result: AskResult) -> str:
+    """Format an :class:`AskResult` for the terminal: answer plus sources, or the refusal."""
+    if not result.answered:
+        return result.answer
+    return "\n".join([result.answer, *_render_sources(result.citations)])
+
+
+def render_reply(reply: Reply) -> str:
+    """Format a conversation :class:`Reply`: its text plus any sources."""
+    return "\n".join([reply.text, *_render_sources(reply.citations)])
 
 
 def _check() -> int:
@@ -190,6 +209,43 @@ def _status(settings: Settings, email: str) -> int:
     return 0
 
 
+def _build_conversation(settings: Settings) -> Conversation:
+    """Wire the production adapters into a multi-turn :class:`Conversation`."""
+    embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
+    index = ChromaIndex.persistent(settings.chroma_path)
+    deps = AgentDeps(
+        retriever=DenseRetriever(embedder=embedder, index=index),
+        answerer=OpenAIAnswerer(settings.openai_api_key, settings.openai_model),
+        port=JiraAdapter(
+            settings.jira_base_url,
+            settings.jira_email,
+            settings.jira_api_token,
+            settings.jira_project_key,
+        ),
+        email_map=EmailTicketMap(settings.ticket_map_path),
+        classifier=OpenAIIntentClassifier(settings.openai_api_key, settings.openai_model),
+    )
+    return Conversation(deps)
+
+
+def _chat(settings: Settings) -> int:
+    """Run the interactive conversation loop until EOF or an exit command."""
+    conversation = _build_conversation(settings)
+    print("SmartDesk — type your question, or 'quit' to exit.\n")
+    while True:
+        try:
+            message = input("you> ")
+        except EOFError:
+            break
+        if message.strip().lower() in ("quit", "exit"):
+            break
+        if not message.strip():
+            continue
+        print(render_reply(conversation.send(message)) + "\n")
+    print("\nGoodbye.")
+    return 0
+
+
 def _eval_retrieval(settings: Settings, gold_path: str) -> int:
     try:
         questions = load_gold_set(gold_path)
@@ -235,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "eval" and args.eval_command is None:
         print("usage: smartdesk eval {retrieval,threshold} [--gold PATH]", file=sys.stderr)
         return 2
-    if args.command in ("ingest", "ask", "escalate", "status", "eval"):
+    if args.command in ("ingest", "ask", "escalate", "status", "chat", "eval"):
         try:
             settings = get_settings()
         except ConfigError as exc:
@@ -249,6 +305,8 @@ def main(argv: list[str] | None = None) -> int:
             return _escalate(settings, args)
         if args.command == "status":
             return _status(settings, args.email)
+        if args.command == "chat":
+            return _chat(settings)
         if args.eval_command == "threshold":
             return _eval_threshold(settings, args.gold)
         return _eval_retrieval(settings, args.gold)
