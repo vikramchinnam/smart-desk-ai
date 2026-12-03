@@ -11,19 +11,24 @@ single-email query path (spec §7.3, §9) meaningful.
 
 | File | Role |
 |---|---|
-| [`port.py`](port.md) | `TicketingPort` — the one capability the agent is granted: `create_ticket` |
+| [`port.py`](port.md) | `TicketingPort` — the two capabilities the agent is granted: `create_ticket`, `list_tickets_for` |
 | [`fake_adapter.py`](fake_adapter.md) | in-memory `TicketingPort` for tests/eval |
-| [`jira_adapter.py`](jira_adapter.md) | Jira Cloud REST adapter (prod); `issue_payload` is a pure, tested builder |
+| [`jira_adapter.py`](jira_adapter.md) | Jira Cloud REST adapter (prod); `issue_payload`/`search_payload` are pure, tested builders |
 | [`email_map.py`](email_map.md) | SQLite `email → ticket` map; strictly per-email lookups |
 
-## Slice scope (T7)
+## Slice scope (T7 write, T8 read)
 
-This slice is the **write path**: collect a validated `TicketDraft`, confirm (HITL), create
-via the port, return the id/link, and persist `email → ticket`. The read path
-(`list_tickets_for`) lands in T8 and stays a single-email query with no enumeration surface.
-The HITL orchestration lives in [`agent/escalate.py`](../agent/escalate.md).
+The **write path** (T7): collect a validated `TicketDraft`, confirm (HITL), create via the
+port, return the id/link, and persist `email → ticket`. The HITL orchestration lives in
+[`agent/escalate.py`](../agent/escalate.md).
+
+The **read path** (T8): `list_tickets_for(email)` — the sole read capability — filtered by
+exact reporter email in code (spec §9), with no enumeration surface. The fake filters its
+recorded tickets; the Jira adapter runs a reporter-scoped JQL search for live status +
+comments. The agent-side rendering lives in [`agent/status.py`](../agent/status.md).
 
 ## How it's verified
 
-[`tests/test_ticketing.py`](../../../tests/test_ticketing.py) exercises both adapters, the
-email map (isolation + persistence), and the HITL flow.
+[`tests/test_ticketing.py`](../../../tests/test_ticketing.py) exercises both adapters (write
+and read), the email map (isolation + persistence), the HITL flow, and the read-path
+isolation under a prompt-injection attempt.

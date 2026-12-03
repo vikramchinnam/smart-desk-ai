@@ -2,15 +2,19 @@
 
 **Seams under test:** the ticketing package
 ([`port.py`](../src/smartdesk/ticketing/port.md) and its adapters,
-[`email_map.py`](../src/smartdesk/ticketing/email_map.md)) and the HITL escalation flow
-([`agent/escalate.py`](../src/smartdesk/agent/escalate.md)).
+[`email_map.py`](../src/smartdesk/ticketing/email_map.md)), the HITL escalation flow
+([`agent/escalate.py`](../src/smartdesk/agent/escalate.md)), and the ticket-status read path
+([`agent/status.py`](../src/smartdesk/agent/status.md)).
 
 ## Why we need these tests
 
-This is the T7 write path — the rubric-B guarantees: mandatory fields collected, creation
-only after explicit confirmation, id/link returned, `email → ticket` persisted. Everything
-runs offline: the Jira adapter is driven through an **injected transport** (no network),
-and the email map uses `:memory:` / `tmp_path`.
+The **T7 write path** — the rubric-B guarantees: mandatory fields collected, creation only
+after explicit confirmation, id/link returned, `email → ticket` persisted. The **T8 read
+path** — the rubric-C guarantees: status fetched via the adapter filtered strictly by the
+asserted email, multiple tickets listed for selection, a graceful none-found message that
+does not disclose whether an email exists, and a prompt-injection attempt to enumerate
+other users' tickets that fails. Everything runs offline: the Jira adapter is driven through
+an **injected transport** (no network), and the email map uses `:memory:` / `tmp_path`.
 
 | Test | Why it exists / what it catches |
 |---|---|
@@ -30,6 +34,16 @@ and the email map uses `:memory:` / `tmp_path`.
 | `test_declining_confirmation_creates_nothing` | **HITL**: decline → port never called, nothing persisted. |
 | `test_confirm_is_shown_the_draft_details` | the confirmer actually sees the draft it approves. |
 | `test_render_draft_shows_optional_fields_only_when_set` | optional category/priority render only when present. |
+| `test_fake_adapter_lists_only_the_reporters_tickets_newest_first` | read path: `list_tickets_for` returns only this reporter's tickets, newest first. |
+| `test_fake_adapter_read_isolates_by_reporter_and_hides_existence` | **isolation**: a different/unknown email both yield `[]`, indistinguishably. |
+| `test_search_payload_scopes_jql_to_project_and_reporter` | the Jira read is scoped in the JQL itself (`reporter = email`). |
+| `test_search_payload_escapes_quotes_so_email_cannot_inject_jql` | a crafted email stays a quoted value, not injectable JQL. |
+| `test_jira_adapter_reads_live_status_and_comments_via_search` | read maps the search response to live status + comments. |
+| `test_jira_adapter_read_returns_empty_for_no_matches` | no matches → `[]`. |
+| `test_render_status_none_found_does_not_disclose_existence` | none-found message doesn't echo or confirm the email. |
+| `test_render_status_single_ticket_shows_status_and_comments` | one ticket → status + comments shown. |
+| `test_render_status_lists_multiple_tickets_for_selection` | multiple → brief numbered list to choose from. |
+| `test_prompt_injection_cannot_enumerate_other_users_tickets` | **isolation under injection**: asserted email can't be widened; no `list_all` surface. |
 
 ## How to run
 

@@ -14,10 +14,11 @@ against its reporter email in SQLite, and answers "which tickets has this email 
 
 ## Why it's shaped this way
 
-This is the link the T8 read path filters on — the only way the agent learns which tickets
-belong to a self-asserted email. So the API is **strictly per-email**: there is no
-"list everything" query to expose as a tool (spec §9, single-email query path). An unknown
-email yields `[]` without disclosing whether it exists (no cross-user leakage).
+This is the durable write-side mirror of the reporter→ticket link (spec §7.2). The agent's
+read capability is `TicketingPort.list_tickets_for`; this map mirrors the same shape, so its
+API is **strictly per-email** too: there is no "list everything" query to expose as a tool
+(spec §9, single-email query path). An unknown email yields `[]` without disclosing whether
+it exists (no cross-user leakage). Statuses returned here are the recorded values, not live.
 
 `record` is idempotent (`INSERT OR REPLACE` on the composite key) so re-recording the same
 ticket is a no-op. Ordering uses a stored monotonic `created` counter rather than a clock.

@@ -6,17 +6,20 @@ An in-memory `TicketingPort` for tests and eval — no network, fully determinis
 
 ## Public interface (the seam)
 
-- `FakeTicketing(project_key="SD")` — implements `create_ticket(draft) -> Ticket`.
+- `FakeTicketing(project_key="SD")` — implements `create_ticket(draft) -> Ticket` and
+  `list_tickets_for(email) -> list[Ticket]`.
 - `.created: dict[str, tuple[Ticket, str]]` — created tickets keyed by id, each with its
-  reporter email, so tests (and the future read path) can inspect what was stored.
+  reporter email, so tests can inspect what was stored.
 
 ## Why it's shaped this way
 
 Mints sequential `<PROJECT>-N` ids like a real Jira project, so tests assert on stable,
 readable ids. It stamps the reporter email on every ticket (spec §9, "reporter stamping"),
-which is what makes the read-side single-email filter meaningful.
+which is what makes the read-side single-email filter meaningful: `list_tickets_for` is an
+exact `reporter == email` scan over `created`, newest id first, so no other reporter's
+tickets are reachable and an unknown email simply matches nothing.
 
 ## How it's verified
 
 [`tests/test_ticketing.py`](../../../tests/test_ticketing.py) — sequential ids, link
-presence, and reporter stamping.
+presence, reporter stamping, and read-side filtering (newest-first, per-email isolation).

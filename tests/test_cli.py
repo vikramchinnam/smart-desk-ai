@@ -77,6 +77,7 @@ def test_eval_without_subcommand_prints_usage_and_exits_nonzero(
         ["ingest"],
         ["ask", "how do I reset my password"],
         ["escalate", "--email", "d@n.example", "--summary", "s", "--description", "d"],
+        ["status", "--email", "d@n.example"],
         ["eval", "retrieval"],
         ["eval", "threshold"],
     ],
@@ -88,7 +89,7 @@ def test_commands_fail_fast_without_config(
     tmp_path: Path,
     command: list[str],
 ) -> None:
-    # ingest/ask/escalate must validate configuration before reaching for the network.
+    # ingest/ask/escalate/status must validate configuration before reaching for the network.
     monkeypatch.chdir(tmp_path)
     for key in required_env:
         monkeypatch.delenv(key, raising=False)

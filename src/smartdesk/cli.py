@@ -4,9 +4,10 @@ Thin by design: it parses arguments, validates configuration, wires the producti
 adapters (OpenAI embeddings/chat + a persistent ChromaDB index), and delegates. It
 exposes ``check``, ``version``, ``ingest`` (build the index from the knowledge base),
 ``ask`` (answer a question with citations, or refuse), ``escalate`` (create a support
-ticket, human-in-the-loop), and ``eval`` (``retrieval`` scores the dense retriever against
-the gold set; ``threshold`` sweeps the escalation threshold T).
-Later slices add ticket status and the LangGraph conversation.
+ticket, human-in-the-loop), ``status`` (list the tickets raised by an email, scoped
+strictly to it), and ``eval`` (``retrieval`` scores the dense retriever against the gold
+set; ``threshold`` sweeps the escalation threshold T).
+Later slices add the LangGraph conversation.
 """
 
 import argparse
@@ -15,6 +16,7 @@ import sys
 from smartdesk import __version__
 from smartdesk.agent.answer import AskResult, OpenAIAnswerer, answer_question
 from smartdesk.agent.escalate import confirm_and_create
+from smartdesk.agent.status import lookup_tickets, render_status
 from smartdesk.config import ConfigError, Settings, get_settings
 from smartdesk.eval.gold import GoldSetError, load_gold_set
 from smartdesk.eval.retrieval import evaluate_retrieval, format_report
@@ -66,6 +68,11 @@ def _build_parser() -> argparse.ArgumentParser:
     escalate.add_argument(
         "--yes", action="store_true", help="Confirm non-interactively (skip the y/n prompt)."
     )
+
+    status = sub.add_parser(
+        "status", help="List the tickets raised by an email (scoped strictly to that email)."
+    )
+    status.add_argument("--email", required=True, help="Reporter email (self-asserted).")
 
     evaluate = sub.add_parser("eval", help="Run an evaluation against the gold set.")
     eval_sub = evaluate.add_subparsers(dest="eval_command")
@@ -171,6 +178,18 @@ def _escalate(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+def _status(settings: Settings, email: str) -> int:
+    port = JiraAdapter(
+        settings.jira_base_url,
+        settings.jira_email,
+        settings.jira_api_token,
+        settings.jira_project_key,
+    )
+    tickets = lookup_tickets(email, port)
+    print(render_status(email, tickets))
+    return 0
+
+
 def _eval_retrieval(settings: Settings, gold_path: str) -> int:
     try:
         questions = load_gold_set(gold_path)
@@ -216,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "eval" and args.eval_command is None:
         print("usage: smartdesk eval {retrieval,threshold} [--gold PATH]", file=sys.stderr)
         return 2
-    if args.command in ("ingest", "ask", "escalate", "eval"):
+    if args.command in ("ingest", "ask", "escalate", "status", "eval"):
         try:
             settings = get_settings()
         except ConfigError as exc:
@@ -228,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
             return _ask(settings, " ".join(args.question))
         if args.command == "escalate":
             return _escalate(settings, args)
+        if args.command == "status":
+            return _status(settings, args.email)
         if args.eval_command == "threshold":
             return _eval_threshold(settings, args.gold)
         return _eval_retrieval(settings, args.gold)

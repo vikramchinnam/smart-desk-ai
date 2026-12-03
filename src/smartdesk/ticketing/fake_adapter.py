@@ -28,3 +28,22 @@ class FakeTicketing:
         )
         self.created[ticket_id] = (ticket, draft.email)
         return ticket
+
+    def list_tickets_for(self, email: str) -> list[Ticket]:
+        """Created tickets whose stamped reporter equals ``email``, newest first.
+
+        The filter is an exact ``reporter == email`` comparison over the recorded tickets
+        (spec §9): a different or injected email simply matches nothing, and there is no
+        path here that returns a ticket stamped with any other reporter.
+        """
+        matches = [
+            ticket for ticket, reporter in self.created.values() if reporter == email
+        ]
+        # Newest first: ids are minted sequentially, so a descending id order is insertion
+        # order reversed without needing a clock.
+        matches.sort(key=lambda t: self._mint_order(t.id), reverse=True)
+        return matches
+
+    def _mint_order(self, ticket_id: str) -> int:
+        """The sequence number encoded in a minted ``<PROJECT>-<n>`` id."""
+        return int(ticket_id.rsplit("-", 1)[-1])

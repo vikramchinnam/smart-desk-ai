@@ -50,6 +50,46 @@ def issue_payload(project_key: str, draft: TicketDraft) -> Json:
     return {"fields": fields}
 
 
+def search_payload(project_key: str, email: str) -> Json:
+    """Build a reporter-scoped JQL search body for the read path (spec §7.3, §9).
+
+    The JQL pins ``reporter`` to the asserted ``email`` and the project, so the server can
+    only ever return that reporter's tickets — the single-email query boundary is in the
+    JQL itself, not in any agent-visible instruction. ``email`` is passed as a bound JQL
+    string literal (quotes escaped) so it is a value, never injectable query syntax.
+    """
+    safe = email.replace("\\", "\\\\").replace('"', '\\"')
+    jql = f'project = "{project_key}" AND reporter = "{safe}" ORDER BY created DESC'
+    return {"jql": jql, "fields": ["summary", "status", "comment"]}
+
+
+def _status_from_name(name: str) -> TicketStatus:
+    """Map a Jira status name onto :class:`TicketStatus`, defaulting to OPEN."""
+    for status in TicketStatus:
+        if status.value.lower() == name.strip().lower():
+            return status
+    return TicketStatus.OPEN
+
+
+def _comment_texts(comment_field: Json) -> list[str]:
+    """Flatten a Jira ``comment`` field's ADF bodies to plain text, best effort."""
+    texts: list[str] = []
+    for comment in comment_field.get("comments", []):
+        body = comment.get("body")
+        if isinstance(body, str):  # REST v2-style plain string
+            texts.append(body)
+        elif isinstance(body, dict):  # REST v3 ADF document
+            texts.append(_adf_text(body))
+    return [t for t in texts if t]
+
+
+def _adf_text(node: Json) -> str:
+    """Recursively concatenate the ``text`` leaves of an ADF node."""
+    if node.get("type") == "text":
+        return str(node.get("text", ""))
+    return "".join(_adf_text(child) for child in node.get("content", []))
+
+
 def _urllib_post(url: str, body: Json, auth: tuple[str, str]) -> Json:
     import base64
 
@@ -92,10 +132,33 @@ class JiraAdapter:
             f"{self._base}/rest/api/3/issue", issue_payload(self._project, draft), self._auth
         )
         key = response["key"]
-        # A freshly created issue is Open; surfacing its live status is the read path (T8).
         return Ticket(
             id=key,
             status=TicketStatus.OPEN,
             summary=draft.summary,
             url=f"{self._base}/browse/{key}",
         )
+
+    def list_tickets_for(self, email: str) -> list[Ticket]:
+        """Fetch this reporter's tickets with live status via a reporter-scoped JQL search.
+
+        The scope is the JQL built by :func:`search_payload` (``reporter = email``), so the
+        server never returns another reporter's issues (spec §9). An unknown email matches
+        nothing and yields an empty list — no disclosure of whether it exists.
+        """
+        response = self._post(
+            f"{self._base}/rest/api/3/search", search_payload(self._project, email), self._auth
+        )
+        tickets: list[Ticket] = []
+        for issue in response.get("issues", []):
+            fields = issue.get("fields", {})
+            tickets.append(
+                Ticket(
+                    id=issue["key"],
+                    status=_status_from_name(fields.get("status", {}).get("name", "")),
+                    summary=fields.get("summary", ""),
+                    url=f"{self._base}/browse/{issue['key']}",
+                    comments=_comment_texts(fields.get("comment", {})),
+                )
+            )
+        return tickets

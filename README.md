@@ -98,8 +98,26 @@ uv run smartdesk escalate \
 Mandatory fields (email, summary, description) are enforced by the `TicketDraft` model, so
 an incomplete ticket can't be constructed. On confirmation the ticket is created via the
 adapter, its id/link is returned, and the `email → ticket` link is persisted to a local
-SQLite map (`TICKET_MAP_PATH`, default `./tickets.db`) — the per-email store the status
-read path (T8) will query. See [`src/smartdesk/ticketing/`](src/smartdesk/ticketing/).
+SQLite map (`TICKET_MAP_PATH`, default `./tickets.db`). See
+[`src/smartdesk/ticketing/`](src/smartdesk/ticketing/).
+
+### Checking ticket status
+
+An Employee can list the tickets they raised, scoped **strictly** to their own email:
+
+```bash
+uv run smartdesk status --email you@novatech.example
+```
+
+The lookup goes through the one read capability the agent is granted —
+`TicketingPort.list_tickets_for(email)`, a reporter-scoped JQL search in production —
+filtered by exact reporter email **in code**, never in a prompt. There is no
+enumeration/`list_all` surface, so no prompt (injected or otherwise) can return another
+Employee's tickets, and a "no tickets found" reply never discloses whether an email exists
+(spec §9). Because identity is self-asserted (no authentication), the system cannot stop a
+user from typing a colleague's email; ownership verification (email-OTP / SSO) is a
+documented, deferred limitation — the seam is built so a verification step can be inserted
+before the read path without touching the agent.
 
 ## Configuration
 

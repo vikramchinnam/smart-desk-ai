@@ -1,9 +1,10 @@
 """Local, persistent ``email → ticket`` map (spec §7.2, §9).
 
 Every ticket the agent creates is recorded here against its reporter email, in a small
-SQLite table. This is the link the T8 read path filters on — the only way the agent learns
-which tickets belong to a self-asserted email — so it is kept strictly a per-email lookup
-with no "list everything" query (spec §9, single-email query path).
+SQLite table — the durable write-side mirror of the reporter→ticket link (spec §7.2). The
+agent's read capability itself is :meth:`TicketingPort.list_tickets_for`; this map mirrors
+the same single-email shape — strictly a per-email lookup, no "list everything" query (spec
+§9) — so nothing here widens the read surface either.
 
 Rows are keyed by ``(email, ticket_id)`` and writes are idempotent, so re-recording the
 same ticket is a no-op rather than a duplicate. Lookups return tickets most-recent first.
@@ -54,7 +55,8 @@ class EmailTicketMap:
 
         Filtered by exact reporter email in code (spec §9): there is no query that returns
         another user's tickets, and an unknown email simply yields an empty list without
-        disclosing whether it exists.
+        disclosing whether it exists. (Statuses here are the recorded values, not live —
+        the agent's live read is :meth:`TicketingPort.list_tickets_for`.)
         """
         rows = self._conn.execute(
             "SELECT ticket_id, summary, url FROM email_tickets WHERE email = ? "
