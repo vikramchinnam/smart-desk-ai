@@ -44,12 +44,15 @@ def test_mixed_source_formats_are_present() -> None:
     assert {".md", ".json", ".pdf"} <= suffixes
 
 
-def test_pdfs_are_committed_but_not_indexed_yet() -> None:
-    # Format diversity now; PDF parsing is ticket T4. parse_kb must ignore them, not choke.
+def test_pdfs_are_parsed_and_chunked() -> None:
+    # As of T4, committed PDFs are parsed (domain from folder, doc_type policy) and chunked.
     pdfs = list(KB_DIR.rglob("*.pdf"))
     assert len(pdfs) >= 2
-    indexed_sources = {d.source for d in _docs()}
-    assert not any(s.endswith(".pdf") for s in indexed_sources)
+    pdf_docs = [d for d in _docs() if d.source.endswith(".pdf")]
+    assert len(pdf_docs) == len(pdfs)
+    for doc in pdf_docs:
+        assert doc.doc_type is DocType.POLICY
+        assert chunk_doc(doc), f"{doc.source} produced no chunks"
 
 
 def test_deliberate_gaps_are_documented() -> None:

@@ -6,30 +6,31 @@ from smartdesk.ingestion.embed import HashingEmbedder
 from smartdesk.ingestion.index import ChromaIndex
 from smartdesk.ingestion.pipeline import ingest_kb
 
+# A policy: the heading-aware router makes one chunk per short "## " section.
 DOC = """\
 ---
-doc_id: it-password-reset
-title: Resetting Your Password
-domain: IT
-doc_type: procedure
+doc_id: hr-leave-policy
+title: Leave Policy
+domain: HR
+doc_type: policy
 ---
 
-## Reset
+## Casual leave
 
-Visit the self service password portal.
+Twelve days per year.
 
-## Locked out
+## Sick leave
 
-Call extension 2020.
+Eight days per year.
 """
 
 
 def test_ingest_kb_indexes_every_chunk_and_reports_the_count(tmp_path: Path) -> None:
-    (tmp_path / "it").mkdir()
-    (tmp_path / "it" / "password-reset.md").write_text(DOC, encoding="utf-8")
+    (tmp_path / "hr").mkdir()
+    (tmp_path / "hr" / "leave-policy.md").write_text(DOC, encoding="utf-8")
     index = ChromaIndex.ephemeral()
 
     indexed = ingest_kb(tmp_path, embedder=HashingEmbedder(), index=index)
 
-    assert indexed == 2  # two "## " sections -> two chunks
+    assert indexed == 2  # two short "## " sections -> two chunks
     assert index.count() == 2
