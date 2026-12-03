@@ -75,6 +75,17 @@ def test_index_persists_across_reopen(tmp_path: Path) -> None:
     )
 
 
+def test_all_chunks_returns_the_full_corpus_for_sparse_indexing() -> None:
+    index = ChromaIndex.ephemeral()
+    embedder = HashingEmbedder()
+    index.add(CHUNKS, embedder.embed_documents([c.text for c in CHUNKS]))
+    corpus = index.all_chunks()
+    assert len(corpus) == len(CHUNKS)
+    assert {meta.doc_id for _text, meta in corpus} == {c.metadata.doc_id for c in CHUNKS}
+    texts = {text for text, _meta in corpus}
+    assert texts == {c.text for c in CHUNKS}
+
+
 def test_reingesting_the_same_chunks_is_idempotent() -> None:
     index = ChromaIndex.ephemeral()
     embedder = HashingEmbedder()

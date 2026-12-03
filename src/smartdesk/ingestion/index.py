@@ -73,6 +73,22 @@ class ChromaIndex:
         """Number of chunks currently indexed."""
         return self._collection.count()
 
+    def all_chunks(self) -> list[tuple[str, ChunkMetadata]]:
+        """Every indexed chunk as ``(text, metadata)`` — the corpus a sparse index reads.
+
+        Dense retrieval queries Chroma per question, but BM25 needs the whole corpus in
+        memory to compute term statistics, so :class:`~smartdesk.retrieval.sparse.
+        SparseRetriever` is built from this. Order is Chroma's and not meaningful; callers
+        rank for themselves.
+        """
+        got = self._collection.get(include=["documents", "metadatas"])
+        documents = got.get("documents") or []
+        metadatas = got.get("metadatas") or []
+        return [
+            (str(text), _from_chroma(meta))
+            for text, meta in zip(documents, metadatas, strict=True)
+        ]
+
 
 def _ids(chunks: list[Chunk]) -> list[str]:
     ordinals: dict[str, int] = {}
