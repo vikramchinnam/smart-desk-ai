@@ -69,11 +69,15 @@ deliberately unanswerable negatives):
 
 ```bash
 uv run smartdesk eval retrieval   # Hit@k and MRR per category and overall, at k in {1,3,5,10}
+uv run smartdesk eval threshold   # sweep the escalation threshold T; precision/recall/hallucination
 ```
 
-This reports the **dense baseline** — the control every later retrieval change (BM25
-hybrid, re-ranker) is measured against. The recorded numbers live in
-[`eval/BASELINE.md`](eval/BASELINE.md).
+`eval retrieval` reports the **dense baseline** — the control every later retrieval change
+(BM25 hybrid, re-ranker) is measured against; the recorded numbers live in
+[`eval/BASELINE.md`](eval/BASELINE.md). `eval threshold` sweeps the escalation threshold
+**T** over the gold set (answer vs. refuse-and-offer-a-ticket) and reports escalation
+precision/recall, hallucination rate, and over-escalation rate; the tuned **T = 0.40** is
+justified in [`eval/THRESHOLD.md`](eval/THRESHOLD.md).
 
 ## Configuration
 

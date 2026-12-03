@@ -67,12 +67,18 @@ def test_eval_without_subcommand_prints_usage_and_exits_nonzero(
 ) -> None:
     code = main(["eval"])
     assert code != 0
-    assert "eval retrieval" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "retrieval" in err and "threshold" in err
 
 
 @pytest.mark.parametrize(
     "command",
-    [["ingest"], ["ask", "how do I reset my password"], ["eval", "retrieval"]],
+    [
+        ["ingest"],
+        ["ask", "how do I reset my password"],
+        ["eval", "retrieval"],
+        ["eval", "threshold"],
+    ],
 )
 def test_commands_fail_fast_without_config(
     monkeypatch: pytest.MonkeyPatch,

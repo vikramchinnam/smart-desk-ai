@@ -7,7 +7,7 @@ This is the code-side enforcement of "grounded or escalate".
 
 ## Public interface (the seam)
 
-- `answer_question(question, retriever, answerer, *, k=5, min_score=0.25) -> AskResult`
+- `answer_question(question, retriever, answerer, *, k=5, min_score=0.40) -> AskResult`
 - `AskResult` — `answered: bool`, `answer: str`, `citations: list[Citation]`.
 - `Answerer` (Protocol) — `generate(question, chunks) -> str`.
 - `OpenAIAnswerer(api_key, model="gpt-4o-mini")` — production answerer (temperature 0).
@@ -30,8 +30,10 @@ returns a (correct-looking) answer for an out-of-scope question on the real Open
 markers the answer emitted and cites only those chunks (falling back to all grounded chunks
 if it cited none), then `_citations()` de-dups by `(doc_id, section)`.
 
-> `min_score` and the exact-phrase refusal detection are provisional — tuned by the
-> threshold eval in the M5 slice (spec §8.2).
+> `min_score` defaults to **T = 0.40**, tuned by the threshold eval (spec §8.2): the
+> F1-optimal escalation threshold on the dense baseline — zero score-gate hallucination at
+> 2.7% over-escalation. See [`eval/THRESHOLD.md`](../../../eval/THRESHOLD.md); re-fit per
+> retrieval tier.
 
 ## How to use
 
