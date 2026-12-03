@@ -6,7 +6,8 @@ exposes ``check``, ``version``, ``ingest`` (build the index from the knowledge b
 ``ask`` (answer a question with citations, or refuse), ``escalate`` (create a support
 ticket, human-in-the-loop), ``status`` (list the tickets raised by an email, scoped
 strictly to it), ``eval`` (``retrieval`` scores a retriever tier — dense / sparse / hybrid /
-rerank — against the gold set; ``threshold`` sweeps the escalation threshold T), ``chat``
+rerank — against the gold set; ``threshold`` sweeps the escalation threshold T;
+``generation`` scores answer quality with Ragas and versions the run), ``chat``
 (the multi-turn LangGraph conversation that routes across all three flows), and ``serve``
 (run the FastAPI backend
 that exposes that same conversation over HTTP for the Streamlit UI).
@@ -16,11 +17,25 @@ import argparse
 import sys
 
 from smartdesk import __version__
-from smartdesk.agent.answer import AskResult, OpenAIAnswerer, answer_question
+from smartdesk.agent.answer import (
+    DEFAULT_K,
+    DEFAULT_MIN_SCORE,
+    AskResult,
+    OpenAIAnswerer,
+    answer_question,
+)
 from smartdesk.agent.conversation import Conversation, Reply
 from smartdesk.agent.escalate import confirm_and_create
 from smartdesk.agent.status import lookup_tickets, render_status
 from smartdesk.config import ConfigError, Settings, get_settings
+from smartdesk.eval.generation import (
+    GenerationReport,
+    RagasEvaluator,
+    RunConfig,
+    evaluate_generation,
+)
+from smartdesk.eval.generation import format_report as format_generation_report
+from smartdesk.eval.generation import record_run as record_generation_run
 from smartdesk.eval.gold import GoldSetError, load_gold_set
 from smartdesk.eval.retrieval import Retriever, evaluate_retrieval, format_report
 from smartdesk.eval.threshold import evaluate_threshold
@@ -39,6 +54,7 @@ from smartdesk.wiring import build_conversation
 
 _DEFAULT_KB = "kb"
 _DEFAULT_GOLD = "eval/gold_set.json"
+_DEFAULT_GENERATION_SCORES = "eval/generation_scores.json"
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -119,6 +135,31 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["dense", "sparse", "hybrid", "rerank"],
         default="hybrid",
         help="Retriever tier to tune T on (default: hybrid, the retained production tier).",
+    )
+    generation = eval_sub.add_parser(
+        "generation",
+        help="Score answer quality with Ragas: faithfulness, relevance, context prec/recall.",
+    )
+    generation.add_argument(
+        "--gold",
+        default=_DEFAULT_GOLD,
+        help=f"Gold-set JSON file (default: {_DEFAULT_GOLD}).",
+    )
+    generation.add_argument(
+        "--retriever",
+        choices=["dense", "sparse", "hybrid", "rerank"],
+        default="hybrid",
+        help="Retriever tier to score on (default: hybrid, the retained production tier).",
+    )
+    generation.add_argument(
+        "--out",
+        default=_DEFAULT_GENERATION_SCORES,
+        help=f"Versioned scores log to append to (default: {_DEFAULT_GENERATION_SCORES}).",
+    )
+    generation.add_argument(
+        "--no-record",
+        action="store_true",
+        help="Print scores without appending a run to the versioned log.",
     )
     return parser
 
@@ -315,6 +356,41 @@ def _eval_threshold(settings: Settings, gold_path: str, retriever_name: str) -> 
     return 0
 
 
+def _eval_generation(settings: Settings, args: argparse.Namespace) -> int:
+    from datetime import date
+
+    try:
+        questions = load_gold_set(args.gold)
+    except GoldSetError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
+    index = ChromaIndex.persistent(settings.chroma_path)
+    retriever = _build_retriever(args.retriever, embedder, index)
+    answerer = OpenAIAnswerer(settings.openai_api_key, settings.openai_model)
+    evaluator = RagasEvaluator(
+        settings.openai_api_key, settings.openai_model, settings.embedding_model
+    )
+    scores = evaluate_generation(questions, retriever, answerer, evaluator)
+    report = GenerationReport(
+        config=RunConfig(
+            retriever=args.retriever,
+            answer_model=settings.openai_model,
+            embedding_model=settings.embedding_model,
+            gold_path=args.gold,
+            date=date.today().isoformat(),
+            k=DEFAULT_K,
+            min_score=DEFAULT_MIN_SCORE,
+        ),
+        scores=scores,
+    )
+    print(format_generation_report(report))
+    if not args.no_record:
+        record_generation_run(report, args.out)
+        print(f"\nRecorded run to {args.out}.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the CLI. Returns a process exit code."""
     # Answers may contain non-ASCII text (e.g. smart quotes from the model); emit UTF-8
@@ -332,7 +408,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         return _serve(args.host, args.port)
     if args.command == "eval" and args.eval_command is None:
-        print("usage: smartdesk eval {retrieval,threshold} [--gold PATH]", file=sys.stderr)
+        print(
+            "usage: smartdesk eval {retrieval,threshold,generation} [--gold PATH]",
+            file=sys.stderr,
+        )
         return 2
     if args.command in ("ingest", "ask", "escalate", "status", "chat", "eval"):
         try:
@@ -352,6 +431,8 @@ def main(argv: list[str] | None = None) -> int:
             return _chat(settings)
         if args.eval_command == "threshold":
             return _eval_threshold(settings, args.gold, args.retriever)
+        if args.eval_command == "generation":
+            return _eval_generation(settings, args)
         return _eval_retrieval(settings, args.gold, args.retriever)
 
     parser.print_help()
