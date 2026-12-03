@@ -1,0 +1,152 @@
+"""FastAPI backend: the SmartDesk agent behind one HTTP endpoint (spec §3, T10).
+
+The backend is deliberately thin. It owns no business logic — every turn is delegated to a
+:class:`~smartdesk.agent.conversation.Conversation`, the same object the ``chat`` CLI drives
+— and adds only what a network front door needs: a session registry so each browser client
+keeps its own multi-turn memory, and request/response schemas.
+
+Why a server-side session registry rather than a stateless endpoint? A ``Conversation``
+holds live Pydantic domain state across turns (an in-flight ticket draft awaiting
+confirmation, a multi-ticket selection) that is intentionally never serialised (see
+:mod:`smartdesk.agent.graph`). Keeping the object in process and addressing it by an opaque
+session id preserves the human-in-the-loop and selection guarantees end-to-end, without
+leaking draft/ticket state onto the wire. The registry is in-memory and single-process:
+right for the demo and for a single-worker deployment; cross-process session sharing is a
+documented, deferred concern (spec §3).
+
+The app is built by :func:`create_app`, which takes a *factory* for new conversations, so
+tests inject a scripted fake with no API key or network (see ``tests/test_api.py``). The
+module-level :data:`app` wires the production factory lazily, so importing this module (as
+``uvicorn`` and the Streamlit client do) never requires configuration to be present.
+"""
+
+import threading
+import uuid
+from collections.abc import Callable
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+
+from smartdesk.agent.conversation import Conversation
+from smartdesk.config import Settings, get_settings
+from smartdesk.models import Citation
+from smartdesk.wiring import build_conversation
+
+ConversationFactory = Callable[[], Conversation]
+
+
+class ChatRequest(BaseModel):
+    """One turn from a client: the message, and the session it belongs to (if continuing)."""
+
+    message: str = Field(min_length=1)
+    session_id: str | None = None
+
+
+class ChatResponse(BaseModel):
+    """SmartDesk's reply for a turn, plus the session id the client must echo back next turn."""
+
+    session_id: str
+    reply: str
+    citations: list[Citation] = []
+    email: str | None = None
+
+
+class _SessionRegistry:
+    """A process-local map of session id -> live :class:`Conversation`.
+
+    Guarded by a lock so concurrent requests (FastAPI serves sync handlers from a threadpool)
+    create and fetch sessions safely. Conversations themselves are driven one turn at a time
+    per session by well-behaved clients; the lock protects the registry, not a single
+    conversation's internal state.
+    """
+
+    def __init__(self, factory: ConversationFactory) -> None:
+        self._factory = factory
+        self._sessions: dict[str, Conversation] = {}
+        self._lock = threading.Lock()
+
+    def new(self) -> tuple[str, Conversation]:
+        """Create a fresh session and return its id and conversation."""
+        conversation = self._factory()
+        session_id = uuid.uuid4().hex
+        with self._lock:
+            self._sessions[session_id] = conversation
+        return session_id, conversation
+
+    def get(self, session_id: str) -> Conversation | None:
+        """Fetch an existing session's conversation, or None if the id is unknown."""
+        with self._lock:
+            return self._sessions.get(session_id)
+
+    def resolve(self, session_id: str | None) -> tuple[str, Conversation]:
+        """Return the conversation for ``session_id``, creating a new session if it is None.
+
+        Raises:
+            KeyError: if a non-None ``session_id`` is not a known session.
+        """
+        if session_id is None:
+            return self.new()
+        conversation = self.get(session_id)
+        if conversation is None:
+            raise KeyError(session_id)
+        return session_id, conversation
+
+
+def create_app(factory: ConversationFactory) -> FastAPI:
+    """Build the FastAPI app, wiring new conversations through ``factory``.
+
+    ``factory`` is called once per new session; injecting it keeps the app testable offline.
+    """
+    app = FastAPI(
+        title="SmartDesk AI",
+        description="First-line IT/HR help desk agent — RAG answers, escalation, ticket status.",
+        version="0.1.0",
+    )
+    registry = _SessionRegistry(factory)
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        """Liveness probe — no agent dependencies touched."""
+        return {"status": "ok"}
+
+    @app.post("/chat", response_model=ChatResponse)
+    def chat(request: ChatRequest) -> ChatResponse:
+        """Advance a conversation by one turn.
+
+        Omit ``session_id`` to start a new session; the response returns the id to reuse on
+        every following turn so the session's memory (identity, pending confirmation, …) is
+        carried forward.
+        """
+        try:
+            session_id, conversation = registry.resolve(request.session_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Unknown session_id.") from None
+        reply = conversation.send(request.message)
+        return ChatResponse(
+            session_id=session_id,
+            reply=reply.text,
+            citations=reply.citations,
+            email=conversation.email,
+        )
+
+    return app
+
+
+def _production_factory() -> ConversationFactory:
+    """A factory that builds live conversations, loading configuration lazily on first use.
+
+    Settings are resolved once, on the first new session, not at import time — so importing
+    this module never requires an API key, and a misconfiguration surfaces as a clear error
+    on the first request rather than crashing the server at startup.
+    """
+    settings_cache: list[Settings] = []  # one-slot cache; populated on first call
+
+    def factory() -> Conversation:
+        if not settings_cache:
+            settings_cache.append(get_settings())
+        return build_conversation(settings_cache[0])
+
+    return factory
+
+
+app = create_app(_production_factory())

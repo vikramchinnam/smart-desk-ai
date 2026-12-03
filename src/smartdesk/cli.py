@@ -6,8 +6,9 @@ exposes ``check``, ``version``, ``ingest`` (build the index from the knowledge b
 ``ask`` (answer a question with citations, or refuse), ``escalate`` (create a support
 ticket, human-in-the-loop), ``status`` (list the tickets raised by an email, scoped
 strictly to it), ``eval`` (``retrieval`` scores the dense retriever against the gold set;
-``threshold`` sweeps the escalation threshold T), and ``chat`` (the multi-turn LangGraph
-conversation that routes across all three flows).
+``threshold`` sweeps the escalation threshold T), ``chat`` (the multi-turn LangGraph
+conversation that routes across all three flows), and ``serve`` (run the FastAPI backend
+that exposes that same conversation over HTTP for the Streamlit UI).
 """
 
 import argparse
@@ -17,8 +18,6 @@ from smartdesk import __version__
 from smartdesk.agent.answer import AskResult, OpenAIAnswerer, answer_question
 from smartdesk.agent.conversation import Conversation, Reply
 from smartdesk.agent.escalate import confirm_and_create
-from smartdesk.agent.intents import OpenAIIntentClassifier
-from smartdesk.agent.nodes import AgentDeps
 from smartdesk.agent.status import lookup_tickets, render_status
 from smartdesk.config import ConfigError, Settings, get_settings
 from smartdesk.eval.gold import GoldSetError, load_gold_set
@@ -32,6 +31,7 @@ from smartdesk.models import Category, Citation, Priority, TicketDraft
 from smartdesk.retrieval.dense import DenseRetriever
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ticketing.jira_adapter import JiraAdapter
+from smartdesk.wiring import build_conversation
 
 _DEFAULT_KB = "kb"
 _DEFAULT_GOLD = "eval/gold_set.json"
@@ -80,6 +80,10 @@ def _build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "chat", help="Start an interactive multi-turn conversation (routes across all flows)."
     )
+
+    serve = sub.add_parser("serve", help="Run the FastAPI backend that serves the agent over HTTP.")
+    serve.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
+    serve.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000).")
 
     evaluate = sub.add_parser("eval", help="Run an evaluation against the gold set.")
     eval_sub = evaluate.add_subparsers(dest="eval_command")
@@ -211,21 +215,7 @@ def _status(settings: Settings, email: str) -> int:
 
 def _build_conversation(settings: Settings) -> Conversation:
     """Wire the production adapters into a multi-turn :class:`Conversation`."""
-    embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
-    index = ChromaIndex.persistent(settings.chroma_path)
-    deps = AgentDeps(
-        retriever=DenseRetriever(embedder=embedder, index=index),
-        answerer=OpenAIAnswerer(settings.openai_api_key, settings.openai_model),
-        port=JiraAdapter(
-            settings.jira_base_url,
-            settings.jira_email,
-            settings.jira_api_token,
-            settings.jira_project_key,
-        ),
-        email_map=EmailTicketMap(settings.ticket_map_path),
-        classifier=OpenAIIntentClassifier(settings.openai_api_key, settings.openai_model),
-    )
-    return Conversation(deps)
+    return build_conversation(settings)
 
 
 def _chat(settings: Settings) -> int:
@@ -243,6 +233,19 @@ def _chat(settings: Settings) -> int:
             continue
         print(render_reply(conversation.send(message)) + "\n")
     print("\nGoodbye.")
+    return 0
+
+
+def _serve(host: str, port: int) -> int:
+    """Launch the FastAPI backend with uvicorn.
+
+    The app loads configuration lazily on the first request (see :mod:`smartdesk.api.main`),
+    so the server boots without an API key and reports a misconfiguration on first use.
+    """
+    import uvicorn
+
+    print(f"Serving SmartDesk AI on http://{host}:{port} (Ctrl-C to stop).")
+    uvicorn.run("smartdesk.api.main:app", host=host, port=port)
     return 0
 
 
@@ -288,6 +291,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "check":
         return _check()
+    if args.command == "serve":
+        return _serve(args.host, args.port)
     if args.command == "eval" and args.eval_command is None:
         print("usage: smartdesk eval {retrieval,threshold} [--gold PATH]", file=sys.stderr)
         return 2

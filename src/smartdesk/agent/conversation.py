@@ -6,8 +6,9 @@ last question asked, and threads them through :func:`~smartdesk.agent.graph.buil
 graph on every :meth:`send`. The graph itself stays a pure state-in/state-out function; the
 facade is the single place that remembers, so the memory is easy to reason about and test.
 
-This is the seam the CLI (``smartdesk chat``) and the tests drive. A later slice can put a
-FastAPI/Streamlit surface in front of the very same object (spec §9, UI deferred to T10).
+This is the seam the CLI (``smartdesk chat``) and the tests drive; the FastAPI backend
+(:mod:`smartdesk.api.main`) and its Streamlit client put a browser surface in front of the
+very same object (spec §3).
 """
 
 from pydantic import BaseModel

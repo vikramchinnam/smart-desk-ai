@@ -138,9 +138,37 @@ turn to one flow (answer / escalate / status) — or to a graceful canned reply 
 and out-of-scope messages, which never retrieve or fabricate. Context is carried across
 turns: the human-in-the-loop confirmation and multi-ticket selection each span two turns,
 interpreted against what SmartDesk last asked rather than re-classified. The
-[`Conversation`](src/smartdesk/agent/conversation.md) object owns all session memory, so the
-same object can sit behind a FastAPI/Streamlit UI later. See
+[`Conversation`](src/smartdesk/agent/conversation.py) object owns all session memory, so the
+same object sits behind the web UI below. See
 [`src/smartdesk/agent/`](src/smartdesk/agent/) (`intents`, `nodes`, `graph`, `conversation`).
+
+## Web UI (FastAPI + Streamlit)
+
+The same agent is exposed over a **FastAPI** backend and driven from a **Streamlit** chat
+client, so all three flows can be exercised in a browser. The CLI path above remains the
+seam tests and eval drive.
+
+```bash
+uv run smartdesk serve                                   # FastAPI backend on :8000
+uv run streamlit run src/smartdesk/ui/streamlit_app.py   # chat client (separate terminal)
+```
+
+The backend ([`src/smartdesk/api/main.py`](src/smartdesk/api/main.py)) wraps the very same
+[`Conversation`](src/smartdesk/agent/conversation.py) object the CLI drives — it adds no
+business logic, only a session registry and HTTP schemas:
+
+- `GET /health` — liveness probe.
+- `POST /chat` — `{"message": "...", "session_id": "..."}` → `{"session_id", "reply",
+  "citations", "email"}`. Omit `session_id` to start a session; echo the returned id on every
+  following turn so session memory (identity, pending confirmation, ticket selection) carries
+  forward. Interactive API docs are served at `/docs`.
+
+Because a `Conversation` holds live, intentionally-unserialised domain state across turns (an
+in-flight draft awaiting confirmation, a multi-ticket selection), the backend keeps each
+session's object **in process** and addresses it by an opaque id, rather than round-tripping
+draft/ticket state onto the wire. That registry is single-process — right for the demo and a
+single-worker deployment; cross-process session sharing is a deferred concern (spec §3).
+Point the UI at a non-default backend with `SMARTDESK_API_URL`.
 
 ## Configuration
 
