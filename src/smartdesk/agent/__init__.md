@@ -11,11 +11,12 @@ offers a Support Ticket (Escalation).
 |---|---|
 | [`answer.py`](answer.md) | the grounding gate (`answer_question`) + `OpenAIAnswerer` |
 | [`prompts.py`](prompts.md) | the strict grounded-answering system prompt + context formatting |
+| [`escalate.py`](escalate.md) | human-in-the-loop ticket creation (`confirm_and_create`) |
 
 ## Walking-skeleton scope
 
-This is the grounding gate from spec §6.3. LangGraph orchestration, intent routing, and the
-escalation/threshold tuning of §7 are later slices.
+This is the grounding gate from spec §6.3 plus the T7 escalation write path (spec §7.2).
+LangGraph orchestration and intent routing (§7.4) are later slices.
 
 ## How it's verified
 

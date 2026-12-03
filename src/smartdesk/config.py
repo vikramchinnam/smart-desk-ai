@@ -35,6 +35,7 @@ class Settings(BaseSettings):
 
     # Storage
     chroma_path: str = "./.chroma"
+    ticket_map_path: str = "./tickets.db"
 
 
 def get_settings(env_file: str | None = ".env") -> Settings:

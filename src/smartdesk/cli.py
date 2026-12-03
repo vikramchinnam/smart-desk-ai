@@ -3,9 +3,10 @@
 Thin by design: it parses arguments, validates configuration, wires the production
 adapters (OpenAI embeddings/chat + a persistent ChromaDB index), and delegates. It
 exposes ``check``, ``version``, ``ingest`` (build the index from the knowledge base),
-``ask`` (answer a question with citations, or refuse), and ``eval`` (``retrieval`` scores
-the dense retriever against the gold set; ``threshold`` sweeps the escalation threshold T).
-Later slices add ticket creation, status, and the LangGraph conversation.
+``ask`` (answer a question with citations, or refuse), ``escalate`` (create a support
+ticket, human-in-the-loop), and ``eval`` (``retrieval`` scores the dense retriever against
+the gold set; ``threshold`` sweeps the escalation threshold T).
+Later slices add ticket status and the LangGraph conversation.
 """
 
 import argparse
@@ -13,6 +14,7 @@ import sys
 
 from smartdesk import __version__
 from smartdesk.agent.answer import AskResult, OpenAIAnswerer, answer_question
+from smartdesk.agent.escalate import confirm_and_create
 from smartdesk.config import ConfigError, Settings, get_settings
 from smartdesk.eval.gold import GoldSetError, load_gold_set
 from smartdesk.eval.retrieval import evaluate_retrieval, format_report
@@ -21,7 +23,10 @@ from smartdesk.eval.threshold import format_report as format_threshold_report
 from smartdesk.ingestion.embed import OpenAIEmbedder
 from smartdesk.ingestion.index import ChromaIndex
 from smartdesk.ingestion.pipeline import ingest_kb
+from smartdesk.models import Category, Priority, TicketDraft
 from smartdesk.retrieval.dense import DenseRetriever
+from smartdesk.ticketing.email_map import EmailTicketMap
+from smartdesk.ticketing.jira_adapter import JiraAdapter
 
 _DEFAULT_KB = "kb"
 _DEFAULT_GOLD = "eval/gold_set.json"
@@ -45,6 +50,22 @@ def _build_parser() -> argparse.ArgumentParser:
 
     ask = sub.add_parser("ask", help="Answer a question from the knowledge base, with citations.")
     ask.add_argument("question", nargs="+", help="The question to answer.")
+
+    escalate = sub.add_parser(
+        "escalate", help="Create a support ticket (shown for confirmation before creation)."
+    )
+    escalate.add_argument("--email", required=True, help="Reporter email (self-asserted).")
+    escalate.add_argument("--summary", required=True, help="One-line ticket summary.")
+    escalate.add_argument("--description", required=True, help="Full description of the issue.")
+    escalate.add_argument(
+        "--category", choices=[c.value for c in Category], help="IT or HR (optional)."
+    )
+    escalate.add_argument(
+        "--priority", choices=[p.value for p in Priority], help="Priority (optional)."
+    )
+    escalate.add_argument(
+        "--yes", action="store_true", help="Confirm non-interactively (skip the y/n prompt)."
+    )
 
     evaluate = sub.add_parser("eval", help="Run an evaluation against the gold set.")
     eval_sub = evaluate.add_subparsers(dest="eval_command")
@@ -109,6 +130,47 @@ def _ask(settings: Settings, question: str) -> int:
     return 0
 
 
+def _prompt_confirm(draft_text: str) -> bool:
+    """Show the draft and read a y/n answer; anything but an explicit yes declines."""
+    print(draft_text)
+    try:
+        reply = input("Create this ticket? [y/N] ")
+    except (EOFError, OSError):
+        # No readable stdin (closed pipe / non-interactive): a confirmation gate must
+        # default to "no" rather than create a ticket nobody approved.
+        return False
+    return reply.strip().lower() in ("y", "yes")
+
+
+def _escalate(settings: Settings, args: argparse.Namespace) -> int:
+    try:
+        draft = TicketDraft(
+            email=args.email,
+            summary=args.summary,
+            description=args.description,
+            category=Category(args.category) if args.category else None,
+            priority=Priority(args.priority) if args.priority else None,
+        )
+    except ValueError as exc:
+        print(f"Invalid ticket: {exc}", file=sys.stderr)
+        return 1
+    port = JiraAdapter(
+        settings.jira_base_url,
+        settings.jira_email,
+        settings.jira_api_token,
+        settings.jira_project_key,
+    )
+    email_map = EmailTicketMap(settings.ticket_map_path)
+    confirm = (lambda text: True) if args.yes else _prompt_confirm
+    ticket = confirm_and_create(draft, port, email_map, confirm)
+    if ticket is None:
+        print("Cancelled — no ticket was created.")
+        return 0
+    link = f" ({ticket.url})" if ticket.url else ""
+    print(f"Created ticket {ticket.id}{link}.")
+    return 0
+
+
 def _eval_retrieval(settings: Settings, gold_path: str) -> int:
     try:
         questions = load_gold_set(gold_path)
@@ -154,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "eval" and args.eval_command is None:
         print("usage: smartdesk eval {retrieval,threshold} [--gold PATH]", file=sys.stderr)
         return 2
-    if args.command in ("ingest", "ask", "eval"):
+    if args.command in ("ingest", "ask", "escalate", "eval"):
         try:
             settings = get_settings()
         except ConfigError as exc:
@@ -164,6 +226,8 @@ def main(argv: list[str] | None = None) -> int:
             return _ingest(settings, args.kb)
         if args.command == "ask":
             return _ask(settings, " ".join(args.question))
+        if args.command == "escalate":
+            return _escalate(settings, args)
         if args.eval_command == "threshold":
             return _eval_threshold(settings, args.gold)
         return _eval_retrieval(settings, args.gold)

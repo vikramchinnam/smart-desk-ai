@@ -76,6 +76,7 @@ def test_eval_without_subcommand_prints_usage_and_exits_nonzero(
     [
         ["ingest"],
         ["ask", "how do I reset my password"],
+        ["escalate", "--email", "d@n.example", "--summary", "s", "--description", "d"],
         ["eval", "retrieval"],
         ["eval", "threshold"],
     ],
@@ -87,10 +88,44 @@ def test_commands_fail_fast_without_config(
     tmp_path: Path,
     command: list[str],
 ) -> None:
-    # ingest/ask must validate configuration before reaching for the network.
+    # ingest/ask/escalate must validate configuration before reaching for the network.
     monkeypatch.chdir(tmp_path)
     for key in required_env:
         monkeypatch.delenv(key, raising=False)
     code = main(command)
     assert code != 0
     assert "OPENAI_API_KEY" in capsys.readouterr().err
+
+
+def test_escalate_without_confirmation_creates_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    required_env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    # No TTY in the test → input() raises EOFError → treated as "no". The Jira adapter is
+    # never asked to create, so no network call is attempted and the command exits clean.
+    monkeypatch.chdir(tmp_path)
+    for key, value in required_env.items():
+        monkeypatch.setenv(key, value)
+    code = main(
+        ["escalate", "--email", "dana@novatech.example", "--summary", "VPN", "--description", "d"]
+    )
+    assert code == 0
+    assert "Cancelled" in capsys.readouterr().out
+
+
+def test_escalate_rejects_an_invalid_email_before_touching_jira(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    required_env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    for key, value in required_env.items():
+        monkeypatch.setenv(key, value)
+    code = main(
+        ["escalate", "--email", "not-an-email", "--summary", "s", "--description", "d"]
+    )
+    assert code != 0
+    assert "Invalid ticket" in capsys.readouterr().err

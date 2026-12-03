@@ -26,3 +26,7 @@ _Avoid_: Fallback, handoff
 **Support Ticket**:
 A help request recorded on the external ticketing platform, created when SmartDesk escalates. Belongs to the Employee who raised it and carries a status that the Employee can later check.
 _Avoid_: Issue, case, request
+
+**Ticket Draft**:
+A proposed Support Ticket — the Employee's email, summary, and description (category and priority optional) — assembled and shown for review before anything is created. Its mandatory fields are guaranteed present by construction, and a ticket is created from it only after the Employee explicitly confirms (human-in-the-loop); SmartDesk never creates one silently.
+_Avoid_: Draft ticket, pending ticket
