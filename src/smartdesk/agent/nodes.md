@@ -1,0 +1,50 @@
+# `nodes.py`
+
+## Responsibility
+
+The conversation state and the nodes of the LangGraph agent (spec §7.4). Each node is a
+thin wrapper over a capability that already exists behind its own seam — it adds
+orchestration, not new business logic.
+
+## Public interface
+
+- `ConversationState` (TypedDict) — the state threaded through the graph for one turn:
+  `user_message`, `email`, `pending`, `history`, `last_question`, `draft_issue`, and the
+  outputs `reply` / `citations` (plus internal `next_node` routing scratch).
+- `Pending` = `Confirmation(draft)` | `Selection(tickets)` | `AwaitingEmail(flow)` — the
+  cross-turn context a follow-up turn is interpreted against.
+- `AgentDeps` — the injected dependencies: `retriever`, `answerer`, `port`, `email_map`,
+  `classifier`.
+- `AgentNodes(deps)` — the nodes bound to one dependency set: `ingest` (+ the `route`
+  selector), `answer`, `escalate`, `confirm`, `status`, `select`, `smalltalk`,
+  `out_of_scope`.
+
+## Why it's shaped this way
+
+The capabilities are reused, not reimplemented:
+[`answer_question`](answer.md), [`confirm_and_create`/`render_draft`](escalate.md), and
+[`lookup_tickets`/`render_status`](status.md). So the guarantees proven for those seams
+hold unchanged inside the conversation:
+
+- **Session identity (§7.4).** `ingest` captures any email in a message into `state.email`
+  once, and the escalate/status flows reuse it — the employee is never asked twice.
+- **Human-in-the-loop (§7.2).** `escalate` only *drafts* and sets a `Confirmation` pending
+  state; `confirm` creates the ticket solely on an explicit "yes" in a following turn. The
+  one-shot CLI path still enforces HITL via an injected confirm callable; here the same
+  guarantee is expressed across turns.
+- **Authorization in code (§9).** `status` goes through the single reporter-filtered
+  `list_tickets_for`; the graph exposes no enumeration surface, so no routing or injected
+  instruction widens a lookup beyond the session email.
+- **No hallucination (§10).** `smalltalk`/`out_of_scope` return fixed strings, never model
+  output.
+
+`pending` is the whole multi-turn mechanism: `ingest` inspects it *before* classifying, so
+a bare "yes", a ticket number, or an email reply is read in the context SmartDesk last set
+rather than being (mis)classified as a fresh intent. A node keeps a pending state across a
+turn simply by not writing `pending` in its return value.
+
+## How it's verified
+
+[`tests/test_graph.py`](../../../tests/test_graph.md) — routing, email memory, HITL
+confirm/decline across turns, multi-ticket selection, the non-disclosing none-found path,
+no-retrieval smalltalk/out-of-scope, and the prompt-injection isolation test.

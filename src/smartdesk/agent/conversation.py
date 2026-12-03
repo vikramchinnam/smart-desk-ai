@@ -1,0 +1,63 @@
+"""The conversation facade: one object an employee talks to across many turns (spec §7.4).
+
+:class:`Conversation` owns the session's memory. It holds the email, any pending state
+(an unfinished confirmation / selection / email request), the running history, and the
+last question asked, and threads them through :func:`~smartdesk.agent.graph.build_graph`'s
+graph on every :meth:`send`. The graph itself stays a pure state-in/state-out function; the
+facade is the single place that remembers, so the memory is easy to reason about and test.
+
+This is the seam the CLI (``smartdesk chat``) and the tests drive. A later slice can put a
+FastAPI/Streamlit surface in front of the very same object (spec §9, UI deferred to T10).
+"""
+
+from pydantic import BaseModel
+
+from smartdesk.agent.graph import build_graph
+from smartdesk.agent.nodes import AgentDeps, ConversationState, Pending
+from smartdesk.models import Citation
+
+
+class Reply(BaseModel):
+    """One turn's response: the text to show plus any citations (empty unless it's an answer)."""
+
+    text: str
+    citations: list[Citation] = []
+
+
+class Conversation:
+    """A stateful, multi-turn session with the SmartDesk agent."""
+
+    def __init__(self, deps: AgentDeps) -> None:
+        self._graph = build_graph(deps)
+        self._email: str | None = None
+        self._pending: Pending | None = None
+        self._last_question: str | None = None
+        self._draft_issue: str | None = None
+        self._history: list[tuple[str, str]] = []
+
+    @property
+    def email(self) -> str | None:
+        """The email established this session, if any (self-asserted; spec §9)."""
+        return self._email
+
+    def send(self, message: str) -> Reply:
+        """Advance the conversation by one turn and return SmartDesk's reply."""
+        state: ConversationState = {
+            "user_message": message,
+            "email": self._email,
+            "pending": self._pending,
+            "history": self._history,
+            "last_question": self._last_question,
+            "draft_issue": self._draft_issue,
+            "citations": [],
+        }
+        result: ConversationState = self._graph.invoke(state)  # type: ignore[assignment]
+
+        self._email = result.get("email")
+        self._pending = result.get("pending")
+        self._last_question = result.get("last_question")
+        self._draft_issue = result.get("draft_issue")
+        reply = Reply(text=result["reply"], citations=result.get("citations", []))
+        self._history.append(("user", message))
+        self._history.append(("assistant", reply.text))
+        return reply

@@ -1,9 +1,14 @@
-"""Prompts for grounded answering.
+"""Prompts and canned replies for the agent.
 
-The system prompt is deliberately strict: answer only from the supplied context and, if
-the context does not contain the answer, say so rather than guess. This is the LLM-side
-half of "grounded or escalate"; the score threshold in :mod:`smartdesk.agent.answer` is
-the code-side half.
+The grounding system prompt is deliberately strict: answer only from the supplied context
+and, if the context does not contain the answer, say so rather than guess. This is the
+LLM-side half of "grounded or escalate"; the score threshold in
+:mod:`smartdesk.agent.answer` is the code-side half.
+
+This module also holds the intent-classification prompt used by the LangGraph router
+(:mod:`smartdesk.agent.intents`) and the deterministic smalltalk / out-of-scope replies.
+Those replies are fixed strings, not model output, so greetings and off-topic questions are
+handled with a polite, consistent message that cannot hallucinate.
 """
 
 from smartdesk.models import RetrievedChunk
@@ -20,6 +25,41 @@ SYSTEM_PROMPT = (
     f"exactly: '{INSUFFICIENT_CONTEXT}' "
     "Be concise, professional, and empathetic. Cite the passages you used by their "
     "[number]."
+)
+
+
+# --- Intent routing (smartdesk.agent.intents) ---------------------------------------------
+
+# Routes a single turn to one SmartDesk flow. The model must answer with exactly one label;
+# the labels mirror smartdesk.agent.intents.Intent. Kept description-driven (not example-
+# heavy) so it stays legible, and the code falls back to out_of_scope on any unknown reply.
+INTENT_SYSTEM_PROMPT = (
+    "You are the router for SmartDesk, NovaTech Solutions' IT/HR help desk. "
+    "Classify the employee's latest message into exactly ONE of these labels and reply with "
+    "the label only, nothing else:\n"
+    "- answer: an IT or HR question the help desk might answer (how-to, policy, benefits, "
+    "payroll, onboarding, accounts, software, equipment).\n"
+    "- escalate: the employee wants to raise / open / file a support ticket, or asks for "
+    "human help with something.\n"
+    "- status: the employee asks about the status of a ticket they already raised, or "
+    "replies with a ticket number to inspect.\n"
+    "- smalltalk: greetings, thanks, or pleasantries with no help-desk request.\n"
+    "- out_of_scope: anything else — not IT/HR help desk business.\n"
+    "When a message could be both a question and a request for a ticket, prefer answer; only "
+    "choose escalate when the employee explicitly wants a ticket or human help."
+)
+
+# Deterministic canned replies — fixed strings, never model output, so they cannot
+# hallucinate (spec §10, "never hallucinate"; greetings / out-of-scope handled gracefully).
+SMALLTALK_REPLY = (
+    "Hello! I'm SmartDesk, NovaTech's IT and HR help desk. I can answer questions from our "
+    "knowledge base, raise a support ticket for you, or check the status of a ticket you've "
+    "already raised. What can I help you with?"
+)
+OUT_OF_SCOPE_REPLY = (
+    "I'm NovaTech's IT and HR help desk, so that's a little outside what I can help with. I "
+    "can answer IT/HR questions from our knowledge base, raise a support ticket, or check "
+    "the status of a ticket you've raised. Is there something along those lines I can do?"
 )
 
 
