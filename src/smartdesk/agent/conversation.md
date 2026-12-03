@@ -25,6 +25,12 @@ empty each turn, so they never leak from an answer turn into a later reply.
 This is the seam the CLI (`smartdesk chat`) drives today; a FastAPI/Streamlit surface (T10)
 can sit in front of the very same object without change.
 
+`send` is also the **graceful-degradation boundary** (spec §10): if a backend (the assistant
+model or the ticketing system) is unreachable even after retries, the nodes raise a
+[`ServiceError`](../resilience.md), which `send` catches and turns into a polite reply —
+leaving session state (email, pending confirmation/selection) untouched, so simply repeating
+the turn retries once the backend recovers.
+
 ## How it's verified
 
 [`tests/test_graph.py`](../../../tests/test_graph.md) drives whole conversations through

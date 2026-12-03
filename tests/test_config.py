@@ -39,3 +39,28 @@ def test_fails_fast_listing_all_missing_keys(
     message = str(exc.value)
     assert "OPENAI_API_KEY" in message
     assert "JIRA_BASE_URL" in message
+
+
+def test_fake_backend_needs_no_jira_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    # TICKETING_BACKEND=fake relaxes the Jira requirement so the app runs with no Jira
+    # credentials, while the project key defaults so fake ids read naturally (SD-1).
+    for key in ("JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_PROJECT_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("TICKETING_BACKEND", "fake")
+
+    settings = get_settings(env_file=None)
+
+    assert settings.ticketing_backend == "fake"
+    assert settings.jira_project_key == "SD"
+
+
+def test_jira_backend_still_fails_fast_when_jira_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The default backend keeps its fail-fast contract: the fake escape hatch must not weaken it.
+    for key in ("JIRA_BASE_URL", "JIRA_EMAIL", "JIRA_API_TOKEN", "JIRA_PROJECT_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("TICKETING_BACKEND", "jira")
+    with pytest.raises(ConfigError) as exc:
+        get_settings(env_file=None)
+    assert "JIRA_BASE_URL" in str(exc.value)

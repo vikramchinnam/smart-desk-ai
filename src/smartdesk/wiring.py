@@ -20,7 +20,26 @@ from smartdesk.retrieval.dense import DenseRetriever
 from smartdesk.retrieval.hybrid import HybridRetriever
 from smartdesk.retrieval.sparse import SparseRetriever
 from smartdesk.ticketing.email_map import EmailTicketMap
+from smartdesk.ticketing.fake_adapter import FakeTicketing
 from smartdesk.ticketing.jira_adapter import JiraAdapter
+from smartdesk.ticketing.port import TicketingPort
+
+
+def build_ticketing(settings: Settings) -> TicketingPort:
+    """The ticketing adapter for the configured backend (spec §7.2, §10).
+
+    ``jira`` (the default) is the production Jira Cloud adapter; ``fake`` is the in-memory
+    stand-in, so the whole agent runs end to end without Jira credentials. Selecting it is a
+    deliberate, documented fallback for demos and offline trials, not a silent degradation.
+    """
+    if settings.ticketing_backend == "fake":
+        return FakeTicketing(project_key=settings.jira_project_key)
+    return JiraAdapter(
+        settings.jira_base_url,
+        settings.jira_email,
+        settings.jira_api_token,
+        settings.jira_project_key,
+    )
 
 
 def build_conversation(settings: Settings) -> Conversation:
@@ -41,12 +60,7 @@ def build_conversation(settings: Settings) -> Conversation:
     deps = AgentDeps(
         retriever=retriever,
         answerer=OpenAIAnswerer(settings.openai_api_key, settings.openai_model),
-        port=JiraAdapter(
-            settings.jira_base_url,
-            settings.jira_email,
-            settings.jira_api_token,
-            settings.jira_project_key,
-        ),
+        port=build_ticketing(settings),
         email_map=EmailTicketMap(settings.ticket_map_path),
         classifier=OpenAIIntentClassifier(settings.openai_api_key, settings.openai_model),
     )

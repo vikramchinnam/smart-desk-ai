@@ -15,6 +15,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from smartdesk.agent.prompts import INTENT_SYSTEM_PROMPT
+from smartdesk.resilience import call_openai
 
 
 class Intent(StrEnum):
@@ -51,14 +52,16 @@ class OpenAIIntentClassifier:
         self._model = model
 
     def classify(self, message: str, history: list[tuple[str, str]]) -> Intent:
-        response = self._client.chat.completions.create(
-            model=self._model,
-            temperature=0,
-            max_tokens=4,
-            messages=[
-                {"role": "system", "content": INTENT_SYSTEM_PROMPT},
-                {"role": "user", "content": _with_history(message, history)},
-            ],
+        response = call_openai(
+            lambda: self._client.chat.completions.create(
+                model=self._model,
+                temperature=0,
+                max_tokens=4,
+                messages=[
+                    {"role": "system", "content": INTENT_SYSTEM_PROMPT},
+                    {"role": "user", "content": _with_history(message, history)},
+                ],
+            )
         )
         reply = (response.choices[0].message.content or "").strip().lower()
         return _LABELS.get(reply, Intent.OUT_OF_SCOPE)

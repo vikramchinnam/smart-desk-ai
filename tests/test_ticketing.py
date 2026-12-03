@@ -1,11 +1,14 @@
 """Behavior of the ticketing adapters, the email map, and the HITL escalation flow."""
 
+from urllib.error import HTTPError
+
 import pytest
 from pydantic import ValidationError
 
 from smartdesk.agent.escalate import confirm_and_create, render_draft
 from smartdesk.agent.status import lookup_tickets, render_status
 from smartdesk.models import Category, Priority, Ticket, TicketDraft, TicketStatus
+from smartdesk.resilience import ServiceError
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ticketing.fake_adapter import FakeTicketing
 from smartdesk.ticketing.jira_adapter import JiraAdapter, issue_payload, search_payload
@@ -111,6 +114,39 @@ def test_jira_adapter_creates_an_issue_and_builds_the_ticket() -> None:
     assert ticket.id == "SD-42"
     assert ticket.url == "https://novatech.atlassian.net/browse/SD-42"
     assert ticket.status is TicketStatus.OPEN
+
+
+# --- Jira adapter: graceful degradation (spec §10) -------------------------------------
+
+
+def test_jira_create_degrades_politely_on_backend_error() -> None:
+    # A terminal HTTP error (not retried) surfaces as a polite ServiceError, not a traceback.
+    def forbidden(url: str, body: dict, auth: tuple[str, str]) -> dict:
+        raise HTTPError(url, 403, "Forbidden", {}, None)  # type: ignore[arg-type]
+
+    adapter = JiraAdapter("https://x.atlassian.net", "a@b.example", "tok", "SD", post=forbidden)
+    with pytest.raises(ServiceError) as exc:
+        adapter.create_ticket(_draft())
+    assert exc.value.service == "ticketing"
+
+
+def test_jira_create_degrades_politely_on_malformed_response() -> None:
+    # A 200 with an unexpected body (no "key") degrades like a network failure, not a KeyError.
+    adapter = JiraAdapter(
+        "https://x.atlassian.net", "a@b.example", "tok", "SD", post=lambda u, b, a: {}
+    )
+    with pytest.raises(ServiceError):
+        adapter.create_ticket(_draft())
+
+
+def test_jira_read_degrades_politely_on_backend_error() -> None:
+    def forbidden(url: str, body: dict, auth: tuple[str, str]) -> dict:
+        raise HTTPError(url, 403, "Forbidden", {}, None)  # type: ignore[arg-type]
+
+    adapter = JiraAdapter("https://x.atlassian.net", "a@b.example", "tok", "SD", post=forbidden)
+    with pytest.raises(ServiceError) as exc:
+        adapter.list_tickets_for("dana@novatech.example")
+    assert exc.value.service == "ticketing"
 
 
 # --- Email map: persistence + per-email isolation --------------------------------------

@@ -28,6 +28,7 @@ from pydantic import BaseModel
 
 from smartdesk.agent.prompts import INSUFFICIENT_CONTEXT, SYSTEM_PROMPT, format_context
 from smartdesk.models import Citation, RetrievedChunk
+from smartdesk.resilience import call_openai
 
 REFUSAL = (
     "I do not have enough information to answer that from the knowledge base. "
@@ -151,15 +152,17 @@ class OpenAIAnswerer:
         self._model = model
 
     def generate(self, question: str, chunks: list[RetrievedChunk]) -> str:
-        response = self._client.chat.completions.create(
-            model=self._model,
-            temperature=0,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": f"Context:\n{format_context(chunks)}\n\nQuestion: {question}",
-                },
-            ],
+        response = call_openai(
+            lambda: self._client.chat.completions.create(
+                model=self._model,
+                temperature=0,
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": f"Context:\n{format_context(chunks)}\n\nQuestion: {question}",
+                    },
+                ],
+            )
         )
         return (response.choices[0].message.content or "").strip()

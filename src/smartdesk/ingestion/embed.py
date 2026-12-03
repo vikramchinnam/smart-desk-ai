@@ -14,6 +14,8 @@ import math
 import re
 from typing import Protocol, runtime_checkable
 
+from smartdesk.resilience import call_openai
+
 _TOKEN = re.compile(r"[a-z0-9]+")
 
 # A small stop-word list. The hashing embedder is pure lexical overlap, so without this
@@ -70,7 +72,9 @@ class OpenAIEmbedder:
         self._model = model
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        response = self._client.embeddings.create(model=self._model, input=texts)
+        response = call_openai(
+            lambda: self._client.embeddings.create(model=self._model, input=texts)
+        )
         return [item.embedding for item in response.data]
 
     def embed_query(self, text: str) -> list[float]:

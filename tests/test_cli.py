@@ -8,6 +8,7 @@ from smartdesk.agent.answer import REFUSAL, AskResult
 from smartdesk.agent.conversation import Reply
 from smartdesk.cli import main, render_answer, render_reply
 from smartdesk.models import Citation
+from smartdesk.resilience import ServiceError
 
 
 def test_no_args_prints_help_and_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:
@@ -180,6 +181,27 @@ def test_escalate_without_confirmation_creates_nothing(
     )
     assert code == 0
     assert "Cancelled" in capsys.readouterr().out
+
+
+def test_backend_outage_degrades_politely_and_exits_nonzero(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    required_env: dict[str, str],
+) -> None:
+    # A backend that stays unreachable raises ServiceError; the CLI prints the polite
+    # message and exits non-zero rather than dumping a traceback (spec §10).
+    for key, value in required_env.items():
+        monkeypatch.setenv(key, value)
+
+    def _down(settings: object, question: str) -> int:
+        raise ServiceError(
+            "The assistant service is unavailable; please try again.", service="assistant"
+        )
+
+    monkeypatch.setattr("smartdesk.cli._ask", _down)
+    code = main(["ask", "how do I reset my password"])
+    assert code == 1
+    assert "unavailable" in capsys.readouterr().err.lower()
 
 
 def test_escalate_rejects_an_invalid_email_before_touching_jira(

@@ -8,6 +8,56 @@ check the status of their own tickets.
 See [`docs/spec.md`](docs/spec.md) for the full build spec and [`GLOSSARY.md`](GLOSSARY.md)
 for domain vocabulary.
 
+## Architecture
+
+Two front doors (the CLI and a Streamlit UI over a FastAPI backend) drive one stateful
+`Conversation`, which threads each turn through a LangGraph that routes to exactly one
+capability. Those capabilities depend only on narrow seams — a `Retriever`, an `Answerer`,
+a `TicketingPort` — so the production adapters (OpenAI, ChromaDB, Jira) are wired in one
+place ([`wiring.py`](src/smartdesk/wiring.py)) and swapped for fakes in tests. Every OpenAI
+and Jira call is wrapped by [`resilience`](src/smartdesk/resilience.py) for retry + graceful
+degradation.
+
+```mermaid
+flowchart TB
+    subgraph Clients
+        CLI["CLI<br/>ask · escalate · status · chat"]
+        UI["Streamlit UI"]
+    end
+    UI -->|"HTTP POST /chat"| API["FastAPI backend<br/>session registry"]
+    API --> CONV
+    CLI --> CONV["Conversation<br/>session memory"]
+
+    CONV --> GRAPH{{"LangGraph<br/>ingest → route"}}
+    GRAPH -->|smalltalk / out_of_scope| CANNED["canned reply<br/>(never the model)"]
+    GRAPH -->|answer| ANS["answer_question<br/>two-gate grounding"]
+    GRAPH -->|escalate / confirm| ESC["escalate<br/>human-in-the-loop"]
+    GRAPH -->|status / select| ST["status<br/>reporter-scoped read"]
+    GRAPH --> CLASS["OpenAI intent classifier"]
+
+    ANS --> RET["Hybrid retriever<br/>dense + BM25 (RRF)"]
+    ANS --> LLM["OpenAI answerer"]
+    RET --> EMB["OpenAI embeddings"]
+    RET --> CHROMA[("ChromaDB index")]
+
+    ESC --> PORT["TicketingPort"]
+    ST --> PORT
+    ESC --> MAP[("EmailTicketMap<br/>SQLite")]
+    PORT --> JIRA["Jira Cloud adapter"]
+    PORT -.->|TICKETING_BACKEND=fake| FAKE["in-memory fake"]
+
+    subgraph Ingestion ["Ingestion pipeline (offline, smartdesk ingest)"]
+        KB["KB files<br/>md · json · pdf"] --> PARSE[parse] --> CHUNK["type-aware<br/>chunk router"] --> EMB2["OpenAI embeddings"] --> CHROMA
+    end
+
+    CFG[".env / Settings"] -.-> CONV
+    CFG -.-> PORT
+    RESIL["resilience<br/>retry + degrade"] -. wraps .-> LLM
+    RESIL -. wraps .-> EMB
+    RESIL -. wraps .-> CLASS
+    RESIL -. wraps .-> JIRA
+```
+
 ## Toolchain
 
 - [uv](https://docs.astral.sh/uv/) — environment + dependency management
@@ -178,8 +228,39 @@ draft/ticket state onto the wire. That registry is single-process — right for 
 single-worker deployment; cross-process session sharing is a deferred concern (spec §3).
 Point the UI at a non-default backend with `SMARTDESK_API_URL`.
 
+## Robustness
+
+External calls fail, so SmartDesk is built to degrade rather than crash (spec §10):
+
+- **Retry with backoff.** Every OpenAI and Jira call runs through
+  [`resilience`](src/smartdesk/resilience.py), which retries *transient* failures (timeouts,
+  dropped connections, HTTP 429/5xx) with exponential backoff. Jira HTTP sends also carry a
+  10-second timeout so a hung connection can't block a turn.
+- **Graceful degradation.** When retries are exhausted — or a failure is terminal (bad
+  credentials, a malformed response) — the call raises a `ServiceError` with an
+  employee-safe message. In a conversation this surfaces as a polite "try again shortly"
+  with session state left intact, so repeating the turn retries; on the CLI it prints the
+  message and exits non-zero. No stack trace ever reaches the user.
+- **Fake-ticketing fallback.** Set `TICKETING_BACKEND=fake` to swap the Jira adapter for an
+  in-memory stand-in, so all three flows run with **no Jira credentials** — ideal for a demo
+  or offline trial. It's process-local, so drive it through one long-lived process
+  (`smartdesk chat` or `smartdesk serve`); tickets don't persist across separate CLI
+  invocations. The default (`jira`) keeps the fail-fast config check for the Jira keys.
+- **Never fabricates.** Greetings, small talk, and out-of-scope messages get deterministic
+  canned replies (never the model), and the two-gate grounding means a knowledge-base miss
+  is an explicit refusal + ticket offer, not an invented answer.
+
+## Demo
+
+[`docs/DEMO.md`](docs/DEMO.md) is a turnkey, copy-pasteable walkthrough of all three flows
+(KB answer with citations, escalation with human-in-the-loop, and status lookup) via both
+the CLI and the web UI — the script for the demo recording, runnable end to end with the
+fake ticketing backend and no Jira account.
+
 ## Configuration
 
 All secrets are read from environment variables (or a local `.env`); nothing is hard-coded.
-`smartdesk check` fails fast with a clear message listing any missing required keys. See
-[`.env.example`](.env.example) for the full list.
+`smartdesk check` fails fast with a clear message listing any missing required keys, and
+reports the active model and ticketing backend. `TICKETING_BACKEND` (`jira` | `fake`,
+default `jira`) selects the ticketing adapter; the `JIRA_*` keys are required only for the
+`jira` backend. See [`.env.example`](.env.example) for the full list.

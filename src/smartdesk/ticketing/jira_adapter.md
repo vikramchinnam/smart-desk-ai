@@ -25,6 +25,11 @@ Production `TicketingPort`: create a Jira Cloud issue via `POST /rest/api/3/issu
   and its quotes escaped, so a crafted address can't break out into extra clauses (spec §9).
   The server can only ever return that reporter's issues; `_status_from_name` maps the live
   status and `_adf_text` flattens comment bodies.
+- **Every call is resilient** (spec §10). The HTTP send has a 10s timeout, and each
+  operation runs under [`call_jira`](../resilience.md): transient failures (timeout, dropped
+  connection, 429, 5xx) are retried with backoff, and an exhausted or malformed-response
+  failure becomes a `ServiceError` the conversation/CLI shows politely. The send *and* the
+  response parsing run inside the wrapper, so a bad body degrades just like a network error.
 
 ## How to use
 
