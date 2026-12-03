@@ -79,6 +79,46 @@ uv run smartdesk eval threshold   # sweep the escalation threshold T; precision/
 precision/recall, hallucination rate, and over-escalation rate; the tuned **T = 0.40** is
 justified in [`eval/THRESHOLD.md`](eval/THRESHOLD.md).
 
+## Escalation (ticket creation)
+
+When the agent can't answer, it offers to raise a support ticket. Ticketing sits behind a
+`TicketingPort` (spec §7.2): a Jira Cloud REST adapter in production, an in-memory fake in
+tests. Creation is **human-in-the-loop** — the draft is shown and the ticket is created
+only after explicit confirmation, never silently.
+
+```bash
+uv run smartdesk escalate \
+  --email you@novatech.example \
+  --summary "Laptop won't boot" \
+  --description "Black screen after the latest update; power light is on." \
+  --category IT --priority High     # category/priority optional
+# shows the draft, then: Create this ticket? [y/N]   (--yes to skip the prompt)
+```
+
+Mandatory fields (email, summary, description) are enforced by the `TicketDraft` model, so
+an incomplete ticket can't be constructed. On confirmation the ticket is created via the
+adapter, its id/link is returned, and the `email → ticket` link is persisted to a local
+SQLite map (`TICKET_MAP_PATH`, default `./tickets.db`). See
+[`src/smartdesk/ticketing/`](src/smartdesk/ticketing/).
+
+### Checking ticket status
+
+An Employee can list the tickets they raised, scoped **strictly** to their own email:
+
+```bash
+uv run smartdesk status --email you@novatech.example
+```
+
+The lookup goes through the one read capability the agent is granted —
+`TicketingPort.list_tickets_for(email)`, a reporter-scoped JQL search in production —
+filtered by exact reporter email **in code**, never in a prompt. There is no
+enumeration/`list_all` surface, so no prompt (injected or otherwise) can return another
+Employee's tickets, and a "no tickets found" reply never discloses whether an email exists
+(spec §9). Because identity is self-asserted (no authentication), the system cannot stop a
+user from typing a colleague's email; ownership verification (email-OTP / SSO) is a
+documented, deferred limitation — the seam is built so a verification step can be inserted
+before the read path without touching the agent.
+
 ## Configuration
 
 All secrets are read from environment variables (or a local `.env`); nothing is hard-coded.
