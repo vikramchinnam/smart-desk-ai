@@ -25,6 +25,12 @@ dev = [
     "ruff>=0.6",
     "fpdf2>=2.7",   # tooling: generate the committed sample PDFs (scripts/build_pdf_kb.py)
 ]
+# Generation eval (T13). Heavy and only needed to run `smartdesk eval generation`, so it is
+# kept out of the core install: `pip install -e .[eval]`. The eval module imports it lazily.
+eval = [
+    "ragas>=0.2",
+    "langchain-openai>=0.1",
+]
 
 [project.scripts]
 smartdesk = "smartdesk.cli:main"
@@ -48,6 +54,12 @@ python_version = "3.12"
 plugins = ["pydantic.mypy"]
 strict = true
 files = ["src"]
+
+# Optional eval extra (ragas, langchain-openai): not installed in the core/dev env, and
+# neither ships type stubs. The eval module imports them lazily behind a seam.
+[[tool.mypy.overrides]]
+module = ["ragas.*", "langchain_openai.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

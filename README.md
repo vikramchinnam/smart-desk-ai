@@ -68,8 +68,9 @@ Retrieval quality is measured against a doc-level-labelled gold set
 deliberately unanswerable negatives):
 
 ```bash
-uv run smartdesk eval retrieval   # Hit@k and MRR per category and overall, at k in {1,3,5,10}
-uv run smartdesk eval threshold   # sweep the escalation threshold T; precision/recall/hallucination
+uv run smartdesk eval retrieval    # Hit@k and MRR per category and overall, at k in {1,3,5,10}
+uv run smartdesk eval threshold    # sweep the escalation threshold T; precision/recall/hallucination
+uv run smartdesk eval generation   # Ragas: faithfulness, relevance, context precision/recall
 ```
 
 `eval retrieval` reports the **dense baseline** — the control every later retrieval change
@@ -78,6 +79,13 @@ uv run smartdesk eval threshold   # sweep the escalation threshold T; precision/
 **T** over the gold set (answer vs. refuse-and-offer-a-ticket) and reports escalation
 precision/recall, hallucination rate, and over-escalation rate; the tuned **T = 0.40** is
 justified in [`eval/THRESHOLD.md`](eval/THRESHOLD.md).
+
+`eval generation` scores **answer quality** with [Ragas](https://docs.ragas.io) —
+faithfulness, answer relevance, and context precision/recall — by running the real answer
+path over the answerable questions and judging the output. It needs the optional eval extra
+(`pip install -e .[eval]`) and makes LLM calls; each run is stamped and appended to
+[`eval/generation_scores.json`](eval/generation_scores.json), with the approach and results
+in [`eval/GENERATION.md`](eval/GENERATION.md).
 
 ## Escalation (ticket creation)
 

@@ -58,6 +58,42 @@ class Answerer(Protocol):
     def generate(self, question: str, chunks: list[RetrievedChunk]) -> str: ...
 
 
+def retrieve_grounded(
+    question: str,
+    retriever: Retriever,
+    *,
+    k: int = DEFAULT_K,
+    min_score: float = DEFAULT_MIN_SCORE,
+) -> list[RetrievedChunk]:
+    """The score gate: chunks retrieved for ``question`` that clear ``min_score``.
+
+    This is the first of the two "grounded or escalate" gates (docs/spec.md §7.1), factored
+    out so both the live answer path and the generation evaluation (which needs the exact
+    context the answerer saw) share one definition of the score gate.
+    """
+    if k <= 0:
+        raise ValueError(f"k must be positive, got {k}")
+    return [c for c in retriever.retrieve(question, k=k) if c.score >= min_score]
+
+
+def answer_from_grounded(
+    question: str, grounded: list[RetrievedChunk], answerer: Answerer
+) -> AskResult:
+    """Apply the LLM self-assessment gate to pre-gated chunks and build the result.
+
+    ``grounded`` is the output of :func:`retrieve_grounded`. Empty grounded is a refusal
+    (nothing cleared the score gate); otherwise the answerer writes prose and, unless it
+    judges the context insufficient, the citations are derived in code from the chunks it
+    actually cited.
+    """
+    if not grounded:
+        return AskResult(answered=False, answer=REFUSAL, citations=[])
+    answer = answerer.generate(question, grounded)
+    if _declines(answer):
+        return AskResult(answered=False, answer=REFUSAL, citations=[])
+    return AskResult(answered=True, answer=answer, citations=_citations(_used(answer, grounded)))
+
+
 def answer_question(
     question: str,
     retriever: Retriever,
@@ -67,15 +103,8 @@ def answer_question(
     min_score: float = DEFAULT_MIN_SCORE,
 ) -> AskResult:
     """Retrieve, gate on score, and answer from context or refuse."""
-    if k <= 0:
-        raise ValueError(f"k must be positive, got {k}")
-    grounded = [c for c in retriever.retrieve(question, k=k) if c.score >= min_score]
-    if not grounded:
-        return AskResult(answered=False, answer=REFUSAL, citations=[])
-    answer = answerer.generate(question, grounded)
-    if _declines(answer):
-        return AskResult(answered=False, answer=REFUSAL, citations=[])
-    return AskResult(answered=True, answer=answer, citations=_citations(_used(answer, grounded)))
+    grounded = retrieve_grounded(question, retriever, k=k, min_score=min_score)
+    return answer_from_grounded(question, grounded, answerer)
 
 
 def _declines(answer: str) -> bool:

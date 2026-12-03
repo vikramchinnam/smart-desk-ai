@@ -1,0 +1,95 @@
+# Generation eval (Ragas)
+
+Retrieval eval (eval/BASELINE.md) measures whether the right documents are **found**;
+this eval measures whether the final prose answer is **good** given what was found, per
+spec §8.3. It runs the exact production answer path — the retained hybrid retriever, the
+score gate, and the OpenAI answerer the agent actually uses — over every answerable gold
+question, then scores the resulting `(question, answer, contexts, reference)` tuples with
+[Ragas](https://docs.ragas.io).
+
+## What it measures
+
+| Metric | Meaning |
+|---|---|
+| **faithfulness** | is every claim in the answer supported by the retrieved context? — the quantitative counterpart to the "no hallucination" rubric, and the generation-side analogue of the threshold eval's hallucination rate |
+| **answer_relevancy** | does the answer actually address the question asked? |
+| **context_precision** | are the contexts that informed the answer on-topic (reference-aware) — i.e. is the context free of noise? |
+| **context_recall** | does the retrieved context cover the reference answer? — the generation-side read on retrieval, complementing Hit@k/MRR |
+
+Only questions the pipeline **answered** are scored: a refusal on an answerable question
+has no prose to judge for faithfulness or relevance, and empty context breaks context
+precision/recall. Refusals are counted and reported separately as a grounding-coverage
+signal (at the retained T = 0.40 on the hybrid, the threshold eval reports a single
+over-escalation — it-03 — so expect ~1 refusal here).
+
+Unlike the retrieval and threshold evals, this one is **not deterministic or free**: Ragas
+drives an LLM judge and makes network calls. The scoring backend therefore sits behind a
+seam (`GenerationEvaluator` in `src/smartdesk/eval/generation.py`); the harness logic
+(sample construction, aggregation, versioning, rendering) is pure and unit-tested with a
+fake evaluator, and `ragas` is an optional extra so the core install stays light.
+
+## Setup
+
+| | |
+|---|---|
+| Retriever | `HybridRetriever` (dense + BM25, RRF) — the retained production tier (eval/BASELINE.md) |
+| Answerer | `OpenAIAnswerer`, `gpt-4o-mini`, temperature 0 |
+| Judge / embeddings | Ragas over `gpt-4o-mini` + `text-embedding-3-small` (OpenAI) |
+| Index | persistent ChromaDB at `./.chroma`, 59 chunks across 20 documents |
+| Gold set | [`eval/gold_set.json`](gold_set.json) — 37 answerable questions scored (13 GAPS negatives excluded) |
+| Gate | k = 5, T = 0.40 (the production grounding gate) |
+
+Reproduce:
+
+```bash
+pip install -e .[eval]     # ragas + langchain-openai (heavy; only needed for this eval)
+smartdesk ingest           # build ./.chroma from kb/ (once)
+smartdesk eval generation  # scores the hybrid tier and appends a run to generation_scores.json
+```
+
+Every run is stamped (retriever tier, models, gold path, date) and appended to
+[`eval/generation_scores.json`](generation_scores.json), so scores are versioned and
+comparable across retrieval configurations.
+
+## Results — hybrid (final retrieval configuration)
+
+Recorded 2026-12-03 on the retained hybrid retriever; **36 of 37 answerable questions
+answered and scored, 1 refused** (it-03 — see below). Raw run in
+[`generation_scores.json`](generation_scores.json).
+
+| Metric | Score |
+|---|---|
+| faithfulness | **0.998** |
+| answer_relevancy | 0.875 |
+| context_precision | 0.863 |
+| context_recall | 0.786 |
+
+## Reading the result
+
+- **faithfulness = 0.998** is the headline safety number, and it is essentially perfect: on
+  this grounded, citation-constrained pipeline the answers almost never assert anything the
+  retrieved context doesn't support. This is the generation-side confirmation of the
+  "no hallucination" rubric — the complement to the threshold eval's 0.000 hallucination rate.
+- **answer_relevancy = 0.875** — answers stay on the question; the gap from 1.0 is the
+  expected cost of a concise help-desk tone that occasionally adds a neighbouring detail
+  (e.g. the escalation contact alongside the asked-for step).
+- **context_precision = 0.863 / context_recall = 0.786** read the retrieval through the
+  generation lens. Recall is the lower number because several gold references are terse
+  pointers ("…as described in the IT support FAQ") whose wording the retrieved chunk does
+  not literally contain even when the right document is retrieved — the hybrid is already
+  perfect on Hit@1/MRR@1 (eval/BASELINE.md), so this reflects reference phrasing, not a
+  retrieval miss. It is the honest floor for a reference-aware metric on pointer-style gold.
+- **The 1 refusal is it-03** ("How long is my account locked after too many failed sign-in
+  attempts?"), whose top score (0.3885) sits just under T = 0.40 — the same single
+  over-escalation the threshold eval records (eval/THRESHOLD.md). It is correctly excluded
+  from the scored set rather than dragging the metrics down with an un-judgeable refusal.
+
+### Caveats
+
+- **Not deterministic.** Ragas uses an LLM judge, so re-running will move these numbers by a
+  small margin. The run is versioned (not overwritten) precisely so drift is visible.
+- **Transient judge errors.** A handful of judge calls hit `OpenAIConnectionError` during
+  this run; Ragas drops those cells and the means are taken over the cells that returned, so
+  a repeat may shift the third decimal. The counts above (36 scored / 1 refused) are exact.
+- Re-run on another tier with `smartdesk eval generation --retriever {dense,sparse,rerank}`
+  to compare; each run appends to the versioned log rather than overwriting it.

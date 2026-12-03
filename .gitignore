@@ -10,3 +10,4 @@ tickets.db
 .env
 dist/
 build/
+.claude/settings.local.json

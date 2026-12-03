@@ -1,0 +1,23 @@
+[
+  {
+    "config": {
+      "retriever": "hybrid",
+      "answer_model": "gpt-4o-mini",
+      "embedding_model": "text-embedding-3-small",
+      "gold_path": "eval/gold_set.json",
+      "date": "2026-12-03",
+      "k": 5,
+      "min_score": 0.4
+    },
+    "scores": {
+      "scores": {
+        "faithfulness": 0.9976190476190475,
+        "answer_relevancy": 0.8753759007606586,
+        "context_precision": 0.8634259258460263,
+        "context_recall": 0.7857142857142857
+      },
+      "scored": 36,
+      "refused": 1
+    }
+  }
+]
