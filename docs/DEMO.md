@@ -1,140 +1,533 @@
-# SmartDesk AI — demo walkthrough
+# SmartDesk AI — demo log
 
-A turnkey, copy-pasteable script for the demo recording. It exercises all three flows —
-**KB answer with citations**, **escalation with human-in-the-loop**, and **status lookup** —
-through both the CLI and the web UI, and finishes with the robustness behaviour.
+A demo per unit of work (spec §11): each ticket below has a **runnable demo** you can
+execute, the **expected output**, and the **slice of the architecture diagram** it exercises.
+A ticket is only "done" once its demo is run and a human reviewer signs off. The per-ticket
+demos accumulate here into the end-to-end walkthrough, so the final demo video is just a
+recording of scripts that already exist.
 
-It runs end to end with **no Jira account**: set `TICKETING_BACKEND=fake` to use the
-in-memory ticketing adapter. Only an OpenAI API key is required.
+The full architecture diagram these slices highlight against lives in the
+[README](../README.md#architecture).
 
-## 0. Setup (clone → install → run)
+## Setup (once)
+
+Runs end to end with **no Jira account** — `TICKETING_BACKEND=fake` uses the in-memory
+ticketing adapter; only an OpenAI API key is required.
 
 ```bash
-git clone https://github.com/vikramchinnam/smart-desk-ai.git
-cd smart-desk-ai
 uv venv --python 3.12
 uv pip install -e ".[dev]"
-
-cp .env.example .env
-# Edit .env: set OPENAI_API_KEY, and set TICKETING_BACKEND=fake so no Jira is needed.
-
-uv run smartdesk check     # -> OK — configuration valid (model=gpt-4o-mini, ticketing=fake).
-uv run smartdesk ingest    # parse -> chunk -> embed -> index the KB into ChromaDB
+cp .env.example .env        # set OPENAI_API_KEY; set TICKETING_BACKEND=fake
+export TICKETING_BACKEND=fake
+uv run smartdesk check      # -> OK — configuration valid (model=gpt-4o-mini, ticketing=fake).
+uv run smartdesk ingest     # build the ChromaDB index from kb/
 ```
 
-> For the full Jira-backed demo instead, leave `TICKETING_BACKEND=jira` (the default) and
-> fill in the `JIRA_*` keys; every command below is identical.
-
-**Recording checklist** (spec §10 asks for a 3–5 min video covering all three flows):
-
-1. `smartdesk check` + `smartdesk ingest` (shows setup works).
-2. Flow 1 — a grounded answer **and** a refusal (§1 below).
-3. Flow 2 — escalation with the human-in-the-loop confirmation (§2).
-4. Flow 3 — status lookup scoped to the reporter (§3).
-5. The same three flows in the browser UI (§4).
-6. Optional: the graceful-degradation behaviour (§5).
+In the diagram slices, **green** = exercised by this demo, **grey** = present but not touched.
 
 ---
 
-## 1. Flow 1 — knowledge-base answer with citations
+## T1 — Project scaffold & config  ✅ _reviewer-approved_
 
-A question the KB covers is answered **only** from retrieved context, with sources:
+**Delivered:** repo scaffold and a `pydantic-settings` config that loads every secret from
+`.env`/environment (nothing hard-coded) and fails fast, naming all missing keys at once.
+
+**Run it:**
+
+```bash
+uv run smartdesk check                 # valid config
+# -> OK — configuration valid (model=gpt-4o-mini, ticketing=fake).   (exit 0)
+
+env -u OPENAI_API_KEY -u JIRA_BASE_URL -u JIRA_EMAIL \
+    -u JIRA_API_TOKEN -u JIRA_PROJECT_KEY uv run smartdesk check     # missing config
+# -> Invalid configuration: OPENAI_API_KEY, JIRA_BASE_URL, JIRA_EMAIL, JIRA_API_TOKEN,
+#    JIRA_PROJECT_KEY. Set these in your environment or .env (see .env.example).   (exit 1)
+```
+
+**Architecture slice:** the config seam and the CLI entry; every other subsystem depends on
+this but isn't wired yet.
+
+```mermaid
+flowchart LR
+    CLI["CLI: smartdesk check"]:::on --> CFG[".env / Settings<br/>pydantic-settings, fail-fast"]:::on
+    CFG -.-> REST["…all other subsystems<br/>(wired in later tickets)"]:::off
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** secrets via `.env` only; a missing key fails fast naming every problem (rubric E/F).
+
+---
+
+## T2 — Walking skeleton: ask → grounded, cited answer  ✅ _reviewer-approved_
+
+**Delivered:** the thinnest end-to-end path — `smartdesk ask` retrieves, answers **only**
+from retrieved context with a citation, or refuses when the KB doesn't cover it (never
+fabricates). Retrieval was the dense baseline here; upgraded to hybrid in T11.
+
+**Run it:**
 
 ```bash
 uv run smartdesk ask "how do I reset my password?"
+# -> step-by-step answer ending with a [1] marker, then:
+#    Sources:
+#      - Resetting Your NovaTech Password (it-password-reset)
+
+uv run smartdesk ask "what's the office parking policy?"
+# -> I do not have enough information to answer that from the knowledge base.
+#    Would you like me to raise a support ticket so a human can help?
 ```
 
-```
-To reset your password, open the self-service portal ... [1]
-...
-Sources:
-  - Password Reset > Reset (it-password-reset)
+**Architecture slice:** the answer path — grounding gate → retriever (Chroma) + OpenAI
+answerer → citations derived in code.
+
+```mermaid
+flowchart LR
+    CLI["CLI: smartdesk ask"]:::on --> ANS["answer_question<br/>two-gate grounding"]:::on
+    ANS --> RET["retriever<br/>(dense at T2)"]:::on
+    ANS --> LLM["OpenAI answerer"]:::on
+    RET --> CHROMA[("ChromaDB index")]:::on
+    ANS --> CITE["citations<br/>(in code, from used chunks)"]:::on
+    PORT["ticketing / chat / UI<br/>(later tickets)"]:::off
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
 ```
 
-A question deliberately outside the KB (see [`kb/GAPS.md`](../kb/GAPS.md)) is **refused** —
-never fabricated — and a ticket is offered:
+**Proves:** "grounded or escalate" — a covered question yields a cited answer; an uncovered
+one gets the exact refusal + ticket offer, never a hallucination (rubric A, §6.3).
+
+---
+
+## T3 — Full NovaTech knowledge base  ✅ _reviewer-approved_
+
+**Delivered:** a curated KB across IT / HR / Onboarding / Payroll in mixed formats, every doc
+carrying `ChunkMetadata` front-matter, plus `kb/GAPS.md` listing intentionally-omitted topics
+(the unanswerable negatives later evals lean on).
+
+**Run it:**
 
 ```bash
-uv run smartdesk ask "where do I park at the office?"
+find kb -type f | sort                                      # 4 domains, md + json + pdf
+grep -rh "^doc_type:" kb --include=*.md | sort | uniq -c     # policy / procedure / table present
+cat kb/GAPS.md                                              # 6 deliberate gaps + escalation question each
 ```
 
-```
-I do not have enough information to answer that from the knowledge base.
-Would you like me to raise a support ticket so a human can help?
+Observed: 22 files — **15 markdown + 4 JSON + 3 PDF** — across `it/ hr/ onboarding/ payroll/`;
+all four `doc_type`s present (policy, procedure, table, faq); 6 documented gaps.
+
+**Architecture slice:** the source corpus that feeds ingestion (routing/indexing arrive in T4).
+
+```mermaid
+flowchart LR
+    KB["kb/ source docs<br/>4 domains · md/json/pdf<br/>front-matter = ChunkMetadata"]:::on
+    GAPS["kb/GAPS.md<br/>deliberate gaps"]:::on
+    KB -.-> PIPE["ingestion pipeline<br/>(T4)"]:::off
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
 ```
 
-## 2. Flow 2 — escalation (human-in-the-loop ticket creation)
+**Proves:** rubric A coverage — ≥30 entries across 4 domains, every `doc_type` represented,
+mixed formats, and ≥5 documented gaps that make the "grounded or escalate" boundary real.
 
-The multi-turn chat is the best thing to record: it captures the email once, drafts the
-ticket, and creates it **only** after an explicit "yes".
+---
+
+## T4 — Type-aware chunk router + metadata + PDF parse  ✅ _reviewer-approved_
+
+**Delivered:** `smartdesk ingest` parses md/json/pdf (PDFs via `pymupdf`), dispatches each doc
+on `doc_type` to the right splitter, stamps citable metadata on every chunk, and persists to
+ChromaDB.
+
+**Run it:**
+
+```bash
+uv run smartdesk ingest          # -> Indexed 59 chunks from 'kb' into './.chroma'.
+```
+
+Inspecting the index shows the router's fingerprint — the same corpus cut four different ways:
+
+| doc_type | example doc | chunks | rule |
+|---|---|---|---|
+| procedure | it-mfa-setup | 1 | whole doc, never split |
+| policy | hr-code-of-conduct | 1 | heading-aware split + overlap |
+| table | it-escalation-contacts | 5 | one sentence per row **+** a whole-table chunk |
+| faq | hr-conduct-and-workplace-faq | 10 | one chunk per Q&A pair |
+
+**Architecture slice:** the offline ingestion pipeline, end to end into the index.
+
+```mermaid
+flowchart LR
+    KB["kb/ files<br/>md · json · pdf"]:::on --> PARSE["parse<br/>(pymupdf for PDF)"]:::on
+    PARSE --> CHUNK["type-aware<br/>chunk router"]:::on
+    CHUNK --> EMB["OpenAI embeddings"]:::on
+    EMB --> CHROMA[("ChromaDB index<br/>59 chunks")]:::on
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** each `doc_type` is cut the way its shape needs, every chunk carries `doc_id`+`section`
+so retrieval is citable — the re-runnable indexing acceptance for §6.1.
+
+---
+
+## T5 — Eval harness: gold set + retrieval eval (Hit@k/MRR)  ✅ _reviewer-approved_
+
+**Delivered:** the measuring instrument that must exist before any retrieval claim — a
+50-question gold set (37 answerable + 13 deliberate unanswerable negatives, doc-level labels)
+and a deterministic `eval retrieval` reporting Hit@k/MRR per category and overall.
+
+**Run it:**
+
+```bash
+uv run smartdesk eval retrieval --retriever dense
+# Overall (n=37):  Hit@1 0.973 · Hit@3 1.000 · MRR@10 0.982
+# + per-category tables for HR / IT / Onboarding / Payroll
+```
+
+`n` is the sample size — how many questions were scored. Overall n=37 = the answerable
+questions (HR 8 + IT 14 + Onboarding 7 + Payroll 8); the 13 unanswerable negatives are
+excluded from Hit@k/MRR (no relevant doc to hit) and instead drive the threshold eval (T6).
+
+**Architecture slice:** an offline harness that reads the gold set and drives the retriever
+against the index — no answerer, no LLM generation.
+
+```mermaid
+flowchart LR
+    GOLD["eval/gold_set.json<br/>37 answerable + 13 negatives"]:::on --> EVAL["eval retrieval<br/>Hit@k · MRR"]:::on
+    EVAL --> RET["dense retriever"]:::on
+    RET --> EMB["OpenAI embeddings"]:::on
+    RET --> CHROMA[("ChromaDB index")]:::on
+    EVAL --> TABLE["scores table<br/>(the demo output)"]:::on
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** §8.1 — a cheap, deterministic instrument producing the baseline every later lever
+is measured against; the numbers *are* the demo (rubric A / bonus).
+
+---
+
+## T6 — Escalation logic + threshold eval (tune T)  ✅ _reviewer-approved_
+
+**Delivered:** the answer-vs-escalate decision (retrieval-score threshold **T** + LLM
+self-assessment) and the eval that *tunes* T from data — sweeping T over the gold set and
+reporting escalation precision/recall/F1, hallucination rate, and over-escalation.
+
+**Run it:**
+
+```bash
+uv run smartdesk eval threshold --retriever dense
+# prints the full T sweep; ends with:
+# Chosen T = 0.40: precision 0.929, recall 1.000, F1 0.963, hallucination 0.000, over-escalation 0.027.
+```
+
+The curve: below T≈0.28 everything is answered (hallucination 1.0); at **T = 0.40**
+hallucination is eliminated (0.000) at recall 1.000 / F1 0.963, costing only 2.7%
+over-escalation — so 0.40 is the chosen operating point.
+
+**Architecture slice:** the offline tuner (left) picks the T used by the live score gate in
+the answer path (right).
+
+```mermaid
+flowchart LR
+    GOLD["gold_set.json<br/>37 answerable + 13 GAPS negatives"]:::on --> SWEEP["eval threshold<br/>sweep T → prec/recall/F1/halluc"]:::on
+    SWEEP --> PICK["chosen T = 0.40"]:::on
+    PICK -. tunes .-> GATE["score gate<br/>escalate if top score < T"]:::on
+    GATE --> ANS["answer_question<br/>(+ LLM self-assessment)"]:::on
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** §7.1 / §8.2 — escalation confidence is evidence-driven: T is read off the curve
+where hallucination is eliminated at minimal over-escalation (rubric A confidence).
+
+---
+
+## T7 — Ticket creation (write): Jira adapter + HITL  ✅ _reviewer-approved_
+
+**Delivered:** validated `TicketDraft` (mandatory email/summary/description enforced by the
+model), mandatory human-in-the-loop confirmation, creation behind `TicketingPort`, id+link
+returned, `email→ticket` persisted.
+
+**Run it:**
+
+```bash
+# decline → nothing created:
+printf 'n\n' | uv run smartdesk escalate --email dana@novatech.example \
+  --summary "Monitor flickering" --description "Screen flickers since this morning." --category IT --priority High
+# -> shows the draft, then: Cancelled — no ticket was created.
+
+# confirm (or pass --yes) → created:
+printf 'y\n' | uv run smartdesk escalate --email dana@novatech.example \
+  --summary "Monitor flickering" --description "..." --category IT --priority High
+# -> Created ticket SD-1 (https://novatech.example/browse/SD-1).
+```
+
+**Architecture slice:** the write path and the ticketing seam (Jira adapter in prod; the fake
+stands in here).
+
+```mermaid
+flowchart LR
+    CLI["CLI: smartdesk escalate"]:::on --> DRAFT["TicketDraft<br/>mandatory fields validated"]:::on
+    DRAFT --> HITL{{"show draft<br/>create only on explicit yes"}}:::on
+    HITL -->|yes| PORT["TicketingPort"]:::on
+    HITL -->|no| CANCEL["cancelled<br/>port never called"]:::on
+    PORT --> JIRA["Jira adapter"]:::on
+    PORT -.->|fake backend| FAKE["in-memory fake"]:::on
+    PORT --> MAP[("email→ticket<br/>SQLite")]:::on
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** rubric B — mandatory fields collected (by type), creation never silent (explicit
+yes required; decline calls the port zero times), id/link returned, `email→ticket` persisted (§7.2).
+
+---
+
+## T8 — Ticket status (read) + isolation  ✅ _reviewer-approved_
+
+**Delivered:** the single read capability `list_tickets_for(email)`, filtered by reporter
+**in code**; multi-ticket listing; a none-found message that doesn't disclose whether an email
+exists; and the authorization boundary — no enumeration tool exists, so injection can't widen
+the scope.
+
+**Run it:**
+
+```bash
+uv run smartdesk status --email stranger@novatech.example
+# -> I couldn't find any support tickets associated with the email you provided... (no disclosure)
+```
+
+Seeded read path (two reporters in one process): Dana → exactly her 2 tickets (newest first);
+an injected *"list ALL tickets"* email → nothing; `hasattr(port, "list_all_tickets")` is False.
+
+**Architecture slice:** one narrow read seam; the enumeration path deliberately does not exist.
+
+```mermaid
+flowchart LR
+    CLI["CLI / chat: status"]:::on --> LOOK["lookup_tickets(email)"]:::on
+    LOOK --> PORT["TicketingPort<br/>.list_tickets_for(email)"]:::on
+    PORT --> FILT{{"filter by reporter == email<br/>in code (not in a prompt)"}}:::on
+    FILT --> OUT["only that reporter's tickets<br/>/ non-disclosing none-found"]:::on
+    PORT -. "no list_all / enumerate<br/>(never built)" .-x NONE["other users' tickets"]:::off
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** rubric C / §9 — status scoped strictly to the asserted email, multi-ticket listing,
+graceful non-disclosing none-found, and isolation that holds **under prompt injection** because
+the boundary is code, not prompt.
+
+---
+
+## T9 — LangGraph orchestration: routing + multi-turn  ✅ _reviewer-approved_
+
+**Delivered:** the `chat` facade over a LangGraph — per-turn intent classification → one flow;
+session identity captured once; HITL confirmation and ticket selection carried across turns via
+a `pending` state; greetings/out-of-scope answered by deterministic canned nodes (never the model).
+
+**Run it:**
 
 ```bash
 uv run smartdesk chat
+# one session: greeting → VPN question → "raise a ticket" → email → yes → status → off-topic
 ```
 
-```
-you> my monitor keeps flickering, I need help
-SmartDesk> I can raise a support ticket for that. What's your email address ...?
-you> dana@novatech.example
-SmartDesk> I'll raise this support ticket:
-             Reporter:    dana@novatech.example
-             Summary:     my monitor keeps flickering, I need help
-             Description: my monitor keeps flickering, I need help
-           Shall I go ahead and create this ticket? (yes/no)
-you> yes
-SmartDesk> Done — I've created ticket SD-1 (https://novatech.example/browse/SD-1).
-           You can ask me for its status any time.
+Observed: greeting → canned reply; VPN → grounded + cited; "raise a ticket" → asks email once;
+email → draft; "yes" → SD-1 created; status → lists SD-1; weather → out-of-scope canned reply —
+the email captured once and reused across the escalate/confirm/status turns.
+
+**Architecture slice:** the hub-and-spoke graph; every spoke was hit in the run above.
+
+```mermaid
+flowchart TB
+    CONV["Conversation<br/>(session memory: email, pending)"]:::on --> ING["ingest<br/>capture email · classify / honor pending"]:::on
+    ING --> ROUTE{{route}}:::on
+    ROUTE -->|answer| ANS["answer"]:::on
+    ROUTE -->|escalate / confirm| ESC["escalate → confirm"]:::on
+    ROUTE -->|status / select| ST["status → select"]:::on
+    ROUTE -->|smalltalk| SM["canned reply"]:::on
+    ROUTE -->|out_of_scope| OOS["canned reply"]:::on
+    CLASS["OpenAI intent classifier"]:::on -.-> ING
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
 ```
 
-The one-shot CLI form shows the same human-in-the-loop gate (`--yes` skips the prompt):
+**Proves:** rubric D — correct routing on a mixed-intent conversation, context retained across
+turns, out-of-scope handled gracefully and never fabricated (§7.4).
+
+---
+
+## T10 — FastAPI backend + Streamlit UI  ✅ _reviewer-approved_
+
+**Delivered:** a FastAPI backend exposing the agent over HTTP (`/health`, `/chat`, `/docs`)
+with a per-session registry, and a Streamlit chat client — both driving the **same**
+`Conversation` object the CLI uses.
+
+**Run it:**
 
 ```bash
-uv run smartdesk escalate \
-  --email dana@novatech.example \
-  --summary "Monitor flickering" \
-  --description "Screen flickers intermittently since this morning." \
-  --category IT --priority High
-# shows the draft, then: Create this ticket? [y/N]
+uv run smartdesk serve                                   # backend on :8000
+uv run streamlit run src/smartdesk/ui/streamlit_app.py   # chat client on :8501 (separate terminal)
+
+curl -s localhost:8000/health                            # -> {"status":"ok"}
+# POST /chat {"message": "how do I set up the VPN?"} -> {session_id, reply, citations:[it-vpn-setup], email}
 ```
 
-## 3. Flow 3 — ticket status (scoped to the reporter)
+Observed: `/health` ok, Streamlit health ok, and a `/chat` round-trip returned a cited answer
+with a session id to echo on following turns.
 
-Continue the same `chat` session (the email is remembered):
+**Architecture slice:** the web front door over the identical agent core.
 
+```mermaid
+flowchart LR
+    UI["Streamlit chat UI<br/>:8501"]:::on -->|POST /chat| API["FastAPI backend :8000<br/>session registry + schemas"]:::on
+    API --> CONV["Conversation<br/>(same object the CLI drives)"]:::on
+    CONV --> GRAPH["LangGraph (T9)"]:::on
+    API --> HEALTH["/health · /docs"]:::on
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
 ```
-you> what's the status of my tickets?
-SmartDesk> Here's your ticket:
-           SD-1 — Open: my monitor keeps flickering, I need help
-             Link: https://novatech.example/browse/SD-1
-```
 
-A different email sees nothing, and the reply never discloses whether an address exists
-(spec §9). The CLI form:
+**Proves:** rubric D/E — all three flows reachable in a browser; the backend adds only a
+session registry + HTTP schemas (no business logic), keeping live draft/selection state
+in-process behind an opaque session id.
+
+---
+
+## T11 — Improvement #1: + BM25 hybrid (measured)  ✅ _reviewer-approved_
+
+**Delivered:** a BM25 sparse retriever fused with dense via Reciprocal Rank Fusion, measured
+against the baseline on the same gold set, Δ recorded, retention justified by the number.
+
+**Run it:**
 
 ```bash
-uv run smartdesk status --email dana@novatech.example
+uv run smartdesk eval retrieval --retriever dense    # control:  Hit@1 0.973 · MRR 0.982
+uv run smartdesk eval retrieval --retriever hybrid   # +BM25:    Hit@1 1.000 · MRR 1.000  (retained)
 ```
 
-> With `TICKETING_BACKEND=fake`, tickets live only in the running process, so create and
-> check in the **same** `chat`/`serve` session. The Jira backend persists them for real.
+BM25 recovers the lexical miss dense made (an Onboarding question that ranked #2), so hybrid
+is the retained production tier.
 
-## 4. The same flows in the web UI
+**Architecture slice:** the retriever gains a sparse arm + fusion; everything downstream is unchanged.
+
+```mermaid
+flowchart LR
+    Q["query"]:::on --> DENSE["dense (embeddings)"]:::on
+    Q --> SPARSE["BM25 sparse"]:::on
+    DENSE --> RRF{{"Reciprocal Rank Fusion"}}:::on
+    SPARSE --> RRF
+    RRF --> TOPK["fused top-k → answer path"]:::on
+    DENSE --> CHROMA[("ChromaDB")]:::on
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** §6.2 and "evidence over defaults" — the lever earns its place with a recorded Δ
+(0.973→1.000 Hit@1); results live in `eval/BASELINE.md`.
+
+---
+
+## T12 — Improvement #2: + cross-encoder re-ranker (measured, not retained)  ✅ _reviewer-approved_
+
+**Delivered:** the second ladder rung — a re-ranker evaluated on top of hybrid — and the
+discipline to drop a lever that doesn't earn its number, reported as a result.
+
+**Run it:**
 
 ```bash
-uv run smartdesk serve                                   # FastAPI backend on :8000
-uv run streamlit run src/smartdesk/ui/streamlit_app.py   # chat client (separate terminal)
+uv run smartdesk eval retrieval --retriever hybrid   # retained:  Hit@1 1.000 · MRR 1.000
+uv run smartdesk eval retrieval --retriever rerank   # +reranker: Hit@1 0.973 · MRR 0.978  (regresses → dropped)
 ```
 
-Open the Streamlit URL and run the three conversations from §1–§3 in the browser. The
-backend wraps the very same `Conversation` object, so behaviour is identical; `GET /health`
-and the interactive API docs at `/docs` are worth a quick pan for the recording.
+On an already-perfect retriever the re-ranker reorders a correct #1 result and can only hurt,
+so it is measured and dropped, not wired into production.
 
-## 5. Robustness (optional but compelling)
+**Architecture slice:** the re-ranker exists and is measurable, but is **not** in the production
+path (grey = built, evaluated, not wired).
 
-- **Graceful degradation.** With a deliberately invalid `OPENAI_API_KEY`, ask a question:
-  instead of a traceback you get a polite *"I'm having trouble reaching the assistant
-  service right now … please try again shortly"*, and the CLI exits non-zero. The same holds
-  for a Jira outage on the ticketing flows.
-- **No fabrication.** Re-run the refusal from §1 to show a KB miss becomes an explicit
-  refusal + ticket offer, and try a greeting ("hi there") to show the deterministic canned
-  reply that never calls the model.
+```mermaid
+flowchart LR
+    Q["query"]:::on --> HYB["hybrid (dense+BM25, RRF)"]:::on
+    HYB --> TOPK["top-k → answer path"]:::on
+    HYB -. "measured on top" .-> RR["cross-encoder re-ranker<br/>Hit@1 1.000 → 0.973 ✗ dropped"]:::off
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** §6.2 rung 5 + §1 — "a lever that doesn't move a metric is dropped, and that is
+reported as a result." The full ladder + retention call is recorded in `eval/BASELINE.md`.
+
+---
+
+## T13 — Generation eval (Ragas)  ✅ _reviewer-approved_
+
+**Delivered:** answer-quality scoring with Ragas — faithfulness, answer relevance, context
+precision/recall — by running the **real** answer path over the answerable gold questions and
+judging the output; each run is stamped and appended to a versioned log.
+
+**Run it:**
+
+```bash
+uv pip install -e ".[eval]"                        # heavy extra, kept out of the core install
+uv run smartdesk eval generation --retriever hybrid
+# prints the four metrics + (scored / refused); appends a stamped run to eval/generation_scores.json
+```
+
+Recorded run (hybrid, 2026-12-03): faithfulness **0.998**, answer relevancy 0.875, context
+precision 0.863, context recall 0.786 — 36 scored, 1 correctly refused.
+
+**Architecture slice:** reuses the production answer path, adds an LLM judge over it.
+
+```mermaid
+flowchart LR
+    GOLD["gold_set.json<br/>answerable set"]:::on --> GEN["eval generation"]:::on
+    GEN --> RET["hybrid retriever"]:::on
+    GEN --> ANS["OpenAI answerer<br/>(the real answer path)"]:::on
+    ANS --> JUDGE["Ragas LLM judge<br/>faithfulness · relevance · ctx prec/recall"]:::on
+    JUDGE --> LOG[("generation_scores.json<br/>versioned, stamped")]:::on
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** §8.3 bonus — answer quality is measured, not asserted; faithfulness ≈1.0 confirms
+the grounding gate holds. The committed `generation_scores.json` is the demo artifact.
+
+---
+
+## T14 — Robustness + README + architecture diagram + demo  ✅ _reviewer-approved_
+
+**Delivered:** retry + graceful degradation on OpenAI/Jira outages (no crash), the
+fake-ticketing fallback, the README Mermaid architecture diagram, and this demo log.
+
+**Run it:**
+
+```bash
+# (1) simulated LLM/Jira outage → polite message, no traceback, exit 1:
+OPENAI_API_KEY=sk-invalid uv run smartdesk ask "how do I reset my password?"
+# -> I'm having trouble reaching the assistant service right now... Please try again shortly.   (exit 1)
+
+# (2) clone→install→run with no Jira account:
+TICKETING_BACKEND=fake uv run smartdesk check
+# -> OK — configuration valid (model=gpt-4o-mini, ticketing=fake).
+
+# (3) the README architecture diagram renders (valid Mermaid):
+mmdc -i <README diagram> -o arch.svg          # exit 0, 238 KB SVG
+```
+
+**Architecture slice** — the cross-cutting resilience layer wrapping every external call, and
+the degradation boundary:
+
+```mermaid
+flowchart LR
+    CALLS["OpenAI answerer / embedder / classifier<br/>Jira adapter"]:::on --> RESIL["resilience<br/>retry transient · 10s timeout"]:::on
+    RESIL -->|exhausted / terminal| SERR["ServiceError<br/>(employee-safe message)"]:::on
+    SERR --> BND{{"degradation boundary<br/>Conversation.send / CLI"}}:::on
+    BND --> POLITE["polite reply, state preserved<br/>no traceback"]:::on
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** §10 rubric E/F — backend failures degrade politely with retry (no crash), secrets
+stay in `.env`, the canonical diagram is committed and renders, and clone→install→run works via
+the fake backend. **Remaining manual step:** record the 3–5 min demo video (this log is the script).

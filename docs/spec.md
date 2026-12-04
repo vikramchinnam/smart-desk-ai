@@ -10,6 +10,7 @@ This spec is derived from `docs/agents/requirements.md` (the capstone brief) and
 - **Grounded or escalate.** The agent answers only from retrieved knowledge-base content, with citations, or it refuses and offers a ticket. It never fabricates.
 - **Seams over integrations.** External systems (Jira) sit behind a port/adapter so tests and eval run against an in-memory fake, and alternative backends (e.g. an MCP server) are drop-in later.
 - **Validation by type.** Pydantic models enforce invariants (mandatory ticket fields, config presence) rather than relying on prompt behavior.
+- **Demo over claim.** Every unit of work is *demoable*. It ships with a runnable demo a human reviewer can judge, the reviewer decides whether the demo is good before the work is "done," and the demo names **where in the architecture diagram it runs**. "Tests pass" is necessary, not sufficient (see §11).
 
 ## 2. Tech stack (settled)
 
@@ -162,26 +163,45 @@ The brief mandates **no authentication**: an employee is identified by an email 
 - **Conversation:** polite/professional/empathetic tone; greetings/small-talk/out-of-scope handled; never hallucinate.
 - **Docs:** README (setup, env vars, KB population, run commands, approach); Mermaid architecture diagram; 3–5 min demo video covering all three flows.
 
-## 11. Milestones (build order)
+## 11. Demoability (per-unit demo gate)
 
-Ordered so the measuring instrument and baseline precede any improvement work.
+Every unit of work — a milestone or a ticket — ships with a demo, and is not **done** until a human reviewer runs it (or watches it run) and signs off that the demo is good. This is a gate, not a formality: passing tests is necessary but does not close a unit on its own.
 
-| # | Milestone | Rubric |
-|---|---|---|
-| M0 | Scaffold: repo, `pyproject`, `config.py` (pydantic-settings), `models.py`, `.env.example` | E/F |
-| M1 | Knowledge base authored (mixed formats, deliberate gaps) | A |
-| M2 | Indexing pipeline: parse + type-aware chunk router + embed + index | A |
-| M3 | **Eval harness + gold set** (retrieval eval: Hit@k/MRR) — the instrument | A/bonus |
-| M4 | Dense-baseline retrieval + grounded answer w/ citations + refusal; **measure control** | A |
-| M5 | Escalation logic + threshold eval (tune T) + HITL confirm | A/B |
-| M6 | Jira ticket creation (write) + fake adapter + post-create feedback | B |
-| M7 | Ticket status (read) + email map + multi-ticket + none-found + **isolation (no enumeration) + injection test** | C/§9 |
-| M8 | LangGraph orchestration: intent routing + multi-turn + out-of-scope | D |
-| M9 | FastAPI backend + Streamlit UI + CLI | D/E |
-| M10 | Retrieval increments: **+BM25 (measure Δ)**, then **+re-ranker (measure Δ)** | A/bonus |
-| M11 | Generation eval (Ragas) | bonus |
-| M12 | Error handling + README + architecture diagram + demo video | E/F |
+**Each unit's demo must have three things:**
 
-## 12. Definition of done (v1)
+1. **A runnable demo.** A concrete, copy-pasteable way to *see the change working against the real system* — a `smartdesk` CLI command, an HTTP call, a UI click-through, or an eval run whose printed numbers are the demo. Prefer the thinnest real path (usually a CLI command) so it runs in seconds. The demo shows behaviour, not internals.
+2. **Reviewer sign-off.** The reviewer decides whether the demo is good — judging the actual output, not a description of it. Acceptance is explicit and recorded on the ticket (e.g. a "demo accepted" comment). If the reviewer isn't satisfied, the unit stays open. A step a human must perform (e.g. recording a screen capture) is called out as such, never silently skipped.
+3. **The architecture path it exercises.** The demo points at the one canonical Mermaid architecture diagram (README / `docs/architecture.md`) and names **which nodes/edges this demo covers** — so the reviewer sees exactly what part of the system is exercised, and what is *not*. Use a highlighted subset of the canonical diagram (bold the active path, or a per-demo mini-diagram that is a strict subset of it). Keep the canonical diagram **crisp**: one screenful, subsystems named the way the code is.
 
-All three flows work end-to-end (KB answer with citations, ticket creation with HITL + ID, status check by email); dense baseline measured and the improvement ladder reported; T tuned from the threshold sweep; secrets in `.env`; README + architecture diagram committed; demo recorded.
+**Demo flavours by unit type** (pick the thinnest that is honest):
+- *Capability* (answer / escalate / status) → a CLI or UI transcript of the whole flow, including the refusal / HITL / isolation guarantees.
+- *Retrieval / eval* → the printed metrics table; the numbers **are** the demo (ladder Δ, threshold curve, Ragas scores).
+- *Infra / non-functional* (config, robustness) → show the behaviour: the fail-fast message, or a simulated outage degrading politely — not just the code that would do it.
+
+**Collected in `docs/DEMO.md`.** Each unit appends its demo (prereqs → commands → expected output → the diagram path it covers), so the per-unit demos accumulate into the end-to-end walkthrough and the final demo video is just a recording of scripts that already exist.
+
+**Acceptance:** no unit closes without (a) a runnable demo, (b) the reviewer's explicit sign-off that the demo is good, and (c) the slice of the architecture diagram it exercises.
+
+## 12. Milestones (build order)
+
+Ordered so the measuring instrument and baseline precede any improvement work. The **Demo** column is the reviewer-judged demo that closes the milestone (§11); each also names the architecture-diagram path it exercises in `docs/DEMO.md`.
+
+| # | Milestone | Rubric | Demo (reviewer-judged) |
+|---|---|---|---|
+| M0 | Scaffold: repo, `pyproject`, `config.py` (pydantic-settings), `models.py`, `.env.example` | E/F | `smartdesk check` prints OK, or names every missing key |
+| M1 | Knowledge base authored (mixed formats, deliberate gaps) | A | show `kb/` tree + `kb/GAPS.md`; entry count per domain + a doc of each `doc_type` |
+| M2 | Indexing pipeline: parse + type-aware chunk router + embed + index | A | `smartdesk ingest` prints the chunk count; inspect a routed chunk per `doc_type` |
+| M3 | **Eval harness + gold set** (retrieval eval: Hit@k/MRR) — the instrument | A/bonus | `smartdesk eval retrieval` prints the Hit@k/MRR table |
+| M4 | Dense-baseline retrieval + grounded answer w/ citations + refusal; **measure control** | A | `smartdesk ask` → a grounded, cited answer **and** an out-of-KB refusal |
+| M5 | Escalation logic + threshold eval (tune T) + HITL confirm | A/B | `smartdesk eval threshold` curve → chosen T; the HITL draft shown before create |
+| M6 | Jira ticket creation (write) + fake adapter + post-create feedback | B | `smartdesk escalate …` → draft → confirm → returned ID + link |
+| M7 | Ticket status (read) + email map + multi-ticket + none-found + **isolation (no enumeration) + injection test** | C/§9 | `smartdesk status --email …` lists only that reporter; an injection attempt returns nothing |
+| M8 | LangGraph orchestration: intent routing + multi-turn + out-of-scope | D | `smartdesk chat` transcript across all three intents with the email remembered |
+| M9 | FastAPI backend + Streamlit UI + CLI | D/E | `/health` + `/chat` over HTTP (session threaded); Streamlit click-through of the three flows |
+| M10 | Retrieval increments: **+BM25 (measure Δ)**, then **+re-ranker (measure Δ)** | A/bonus | the ladder table (baseline → +BM25 → +rerank) with each Δ and the retention call |
+| M11 | Generation eval (Ragas) | bonus | `smartdesk eval generation` prints faithfulness / relevance / context prec+recall |
+| M12 | Error handling + README + architecture diagram + demo video | E/F | a simulated Jira/LLM outage degrading politely (no traceback); the rendered diagram; `docs/DEMO.md` run end to end |
+
+## 13. Definition of done (v1)
+
+All three flows work end-to-end (KB answer with citations, ticket creation with HITL + ID, status check by email); dense baseline measured and the improvement ladder reported; T tuned from the threshold sweep; secrets in `.env`; README + the canonical Mermaid architecture diagram committed; **every milestone demoed and signed off by the reviewer (§11), with the per-unit demos collected in `docs/DEMO.md` — each annotated with the slice of the architecture diagram it exercises**; demo video recorded.
