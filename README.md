@@ -228,6 +228,28 @@ draft/ticket state onto the wire. That registry is single-process — right for 
 single-worker deployment; cross-process session sharing is a deferred concern (spec §3).
 Point the UI at a non-default backend with `SMARTDESK_API_URL`.
 
+## Deployment (Docker)
+
+Both services ship from one image ([`Dockerfile`](Dockerfile)); the command selects the role.
+`docker compose up` runs the backend and the Streamlit UI together, sharing a persistent
+volume for the Chroma index and the ticket map. It runs with **no Jira account** by default
+(`TICKETING_BACKEND=fake`) — only `OPENAI_API_KEY` is required.
+
+```bash
+OPENAI_API_KEY=sk-...  docker compose up --build
+# UI  → http://localhost:8501
+# API → http://localhost:8000/docs   (health at /health)
+```
+
+On first boot the API container builds the knowledge-base index (`smartdesk ingest`) into the
+`smartdesk-data` volume and reuses it thereafter; the compose healthcheck gates the UI on the
+backend becoming ready. For a real Jira, set `TICKETING_BACKEND=jira` and the `JIRA_*` vars in
+your shell or a local `.env` (Compose reads it automatically). See
+[`docker-compose.yml`](docker-compose.yml) and [`docker/entrypoint.sh`](docker/entrypoint.sh).
+
+> The image uses the full `python:3.12` base so native wheels build reliably; slimming it
+> (multi-stage, `-slim` base) behind a verified build is a worthwhile follow-up.
+
 ## Robustness
 
 External calls fail, so SmartDesk is built to degrade rather than crash (spec §10):
