@@ -8,7 +8,8 @@ FakeTicketing + a ``:memory:`` email map stand in for Jira. No network, no API k
 from smartdesk.agent.conversation import Conversation
 from smartdesk.agent.intents import Intent
 from smartdesk.agent.nodes import AgentDeps
-from smartdesk.models import ChunkMetadata, DocType, Domain, RetrievedChunk, TicketDraft
+from smartdesk.models import ChunkMetadata, DocType, Domain, RetrievedChunk, Ticket, TicketDraft
+from smartdesk.resilience import ServiceError
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ticketing.fake_adapter import FakeTicketing
 
@@ -168,6 +169,74 @@ def test_prompt_injection_cannot_enumerate_other_users_tickets() -> None:
     )
     assert "2 tickets" in reply.text  # exactly alice's two, scoped by reporter
     assert "B1 secret" not in reply.text  # bob's ticket is never reachable — no enumeration surface
+
+
+# --- graceful degradation at the Conversation.send boundary (spec §10) -----------------
+
+
+_ASSISTANT_DOWN = ServiceError(
+    "The assistant is unavailable; please try again.", service="assistant"
+)
+_TICKETING_DOWN = ServiceError(
+    "The ticketing system is unavailable; please try again.", service="ticketing"
+)
+
+
+class UnreachableAnswerer:
+    """An answerer standing in for an OpenAI outage that survived the retries."""
+
+    def generate(self, question: str, chunks: list[RetrievedChunk]) -> str:
+        raise _ASSISTANT_DOWN
+
+
+class UnreachablePort:
+    """A ticketing port that fails every call, counting attempts, like a Jira outage."""
+
+    def __init__(self) -> None:
+        self.created: dict[str, tuple[Ticket, str]] = {}
+        self.create_calls = 0
+
+    def create_ticket(self, draft: TicketDraft) -> Ticket:
+        self.create_calls += 1
+        raise _TICKETING_DOWN
+
+    def list_tickets_for(self, email: str) -> list[Ticket]:
+        raise _TICKETING_DOWN
+
+
+def _degrading_conversation(
+    *intents: Intent,
+    answerer: object | None = None,
+    port: object | None = None,
+) -> Conversation:
+    deps = AgentDeps(
+        retriever=SpyRetriever(),
+        answerer=answerer or CitingAnswerer(),  # type: ignore[arg-type]
+        port=port or FakeTicketing(),  # type: ignore[arg-type]
+        email_map=EmailTicketMap(":memory:"),
+        classifier=ScriptedClassifier(*intents),
+    )
+    return Conversation(deps)
+
+
+def test_answer_degrades_politely_when_assistant_unreachable() -> None:
+    convo = _degrading_conversation(Intent.ANSWER, answerer=UnreachableAnswerer())
+    reply = convo.send("how do I set up the VPN?")
+    assert "try again" in reply.text.lower()  # the polite ServiceError message, not a traceback
+    assert reply.citations == []
+
+
+def test_escalation_degrades_and_keeps_pending_so_a_retry_works() -> None:
+    port = UnreachablePort()
+    convo = _degrading_conversation(Intent.ESCALATE, port=port)
+    convo.send("raise a ticket, my laptop won't boot, I'm dana@novatech.example")  # drafts
+    failed = convo.send("yes")  # creation attempt hits the outage
+    assert "try again" in failed.text.lower()
+    assert port.create_calls == 1
+    assert convo.email == "dana@novatech.example"  # session identity preserved for the retry
+    # The pending confirmation is untouched, so simply repeating "yes" retries creation.
+    convo.send("yes")
+    assert port.create_calls == 2
 
 
 def test_multi_turn_mixed_intent_conversation() -> None:

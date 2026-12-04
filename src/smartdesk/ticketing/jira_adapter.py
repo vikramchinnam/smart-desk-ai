@@ -17,6 +17,7 @@ from typing import Any
 from urllib.request import Request, urlopen
 
 from smartdesk.models import Ticket, TicketDraft, TicketStatus
+from smartdesk.resilience import call_jira
 
 # A JSON object sent to or received from Jira.
 Json = dict[str, Any]
@@ -24,6 +25,9 @@ Json = dict[str, Any]
 Post = Callable[[str, Json, tuple[str, str]], Json]
 
 _ISSUE_TYPE = "Task"
+# Cap on a single Jira HTTP round-trip, so a hung connection surfaces as a retryable
+# timeout rather than blocking a turn indefinitely (spec §10).
+_HTTP_TIMEOUT = 10.0
 
 
 def _adf(text: str) -> Json:
@@ -105,7 +109,7 @@ def _urllib_post(url: str, body: Json, auth: tuple[str, str]) -> Json:
             "Accept": "application/json",
         },
     )
-    with urlopen(request) as response:  # noqa: S310 — fixed https Jira base URL from config
+    with urlopen(request, timeout=_HTTP_TIMEOUT) as response:  # noqa: S310 — fixed https URL
         parsed: Json = json.loads(response.read().decode("utf-8"))
         return parsed
 
@@ -128,16 +132,21 @@ class JiraAdapter:
         self._post = post or _urllib_post
 
     def create_ticket(self, draft: TicketDraft) -> Ticket:
-        response = self._post(
-            f"{self._base}/rest/api/3/issue", issue_payload(self._project, draft), self._auth
-        )
-        key = response["key"]
-        return Ticket(
-            id=key,
-            status=TicketStatus.OPEN,
-            summary=draft.summary,
-            url=f"{self._base}/browse/{key}",
-        )
+        # The whole operation (send + read the response) runs under call_jira, so a network
+        # failure *and* a malformed response body both degrade politely (spec §10).
+        def _create() -> Ticket:
+            response = self._post(
+                f"{self._base}/rest/api/3/issue", issue_payload(self._project, draft), self._auth
+            )
+            key = response["key"]
+            return Ticket(
+                id=key,
+                status=TicketStatus.OPEN,
+                summary=draft.summary,
+                url=f"{self._base}/browse/{key}",
+            )
+
+        return call_jira(_create)
 
     def list_tickets_for(self, email: str) -> list[Ticket]:
         """Fetch this reporter's tickets with live status via a reporter-scoped JQL search.
@@ -146,19 +155,23 @@ class JiraAdapter:
         server never returns another reporter's issues (spec §9). An unknown email matches
         nothing and yields an empty list — no disclosure of whether it exists.
         """
-        response = self._post(
-            f"{self._base}/rest/api/3/search", search_payload(self._project, email), self._auth
-        )
-        tickets: list[Ticket] = []
-        for issue in response.get("issues", []):
-            fields = issue.get("fields", {})
-            tickets.append(
-                Ticket(
-                    id=issue["key"],
-                    status=_status_from_name(fields.get("status", {}).get("name", "")),
-                    summary=fields.get("summary", ""),
-                    url=f"{self._base}/browse/{issue['key']}",
-                    comments=_comment_texts(fields.get("comment", {})),
-                )
+
+        def _search() -> list[Ticket]:
+            response = self._post(
+                f"{self._base}/rest/api/3/search", search_payload(self._project, email), self._auth
             )
-        return tickets
+            tickets: list[Ticket] = []
+            for issue in response.get("issues", []):
+                fields = issue.get("fields", {})
+                tickets.append(
+                    Ticket(
+                        id=issue["key"],
+                        status=_status_from_name(fields.get("status", {}).get("name", "")),
+                        summary=fields.get("summary", ""),
+                        url=f"{self._base}/browse/{issue['key']}",
+                        comments=_comment_texts(fields.get("comment", {})),
+                    )
+                )
+            return tickets
+
+        return call_jira(_search)

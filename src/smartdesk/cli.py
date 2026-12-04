@@ -44,13 +44,13 @@ from smartdesk.ingestion.embed import OpenAIEmbedder
 from smartdesk.ingestion.index import ChromaIndex
 from smartdesk.ingestion.pipeline import ingest_kb
 from smartdesk.models import Category, Citation, Priority, TicketDraft
+from smartdesk.resilience import ServiceError
 from smartdesk.retrieval.dense import DenseRetriever
 from smartdesk.retrieval.hybrid import HybridRetriever
 from smartdesk.retrieval.rerank import LexicalReranker, RerankRetriever
 from smartdesk.retrieval.sparse import SparseRetriever
 from smartdesk.ticketing.email_map import EmailTicketMap
-from smartdesk.ticketing.jira_adapter import JiraAdapter
-from smartdesk.wiring import build_conversation
+from smartdesk.wiring import build_conversation, build_ticketing
 
 _DEFAULT_KB = "kb"
 _DEFAULT_GOLD = "eval/gold_set.json"
@@ -195,7 +195,10 @@ def _check() -> int:
     except ConfigError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    print(f"OK — configuration valid (model={settings.openai_model}).")
+    print(
+        f"OK — configuration valid (model={settings.openai_model}, "
+        f"ticketing={settings.ticketing_backend})."
+    )
     return 0
 
 
@@ -241,12 +244,7 @@ def _escalate(settings: Settings, args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"Invalid ticket: {exc}", file=sys.stderr)
         return 1
-    port = JiraAdapter(
-        settings.jira_base_url,
-        settings.jira_email,
-        settings.jira_api_token,
-        settings.jira_project_key,
-    )
+    port = build_ticketing(settings)
     email_map = EmailTicketMap(settings.ticket_map_path)
     confirm = (lambda text: True) if args.yes else _prompt_confirm
     ticket = confirm_and_create(draft, port, email_map, confirm)
@@ -259,12 +257,7 @@ def _escalate(settings: Settings, args: argparse.Namespace) -> int:
 
 
 def _status(settings: Settings, email: str) -> int:
-    port = JiraAdapter(
-        settings.jira_base_url,
-        settings.jira_email,
-        settings.jira_api_token,
-        settings.jira_project_key,
-    )
+    port = build_ticketing(settings)
     tickets = lookup_tickets(email, port)
     print(render_status(email, tickets))
     return 0
@@ -391,6 +384,25 @@ def _eval_generation(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
+def _dispatch(settings: Settings, args: argparse.Namespace) -> int:
+    """Run the resolved subcommand. Raises :class:`ServiceError` on a backend outage."""
+    if args.command == "ingest":
+        return _ingest(settings, args.kb)
+    if args.command == "ask":
+        return _ask(settings, " ".join(args.question))
+    if args.command == "escalate":
+        return _escalate(settings, args)
+    if args.command == "status":
+        return _status(settings, args.email)
+    if args.command == "chat":
+        return _chat(settings)
+    if args.eval_command == "threshold":
+        return _eval_threshold(settings, args.gold, args.retriever)
+    if args.eval_command == "generation":
+        return _eval_generation(settings, args)
+    return _eval_retrieval(settings, args.gold, args.retriever)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the CLI. Returns a process exit code."""
     # Answers may contain non-ASCII text (e.g. smart quotes from the model); emit UTF-8
@@ -419,21 +431,15 @@ def main(argv: list[str] | None = None) -> int:
         except ConfigError as exc:
             print(str(exc), file=sys.stderr)
             return 1
-        if args.command == "ingest":
-            return _ingest(settings, args.kb)
-        if args.command == "ask":
-            return _ask(settings, " ".join(args.question))
-        if args.command == "escalate":
-            return _escalate(settings, args)
-        if args.command == "status":
-            return _status(settings, args.email)
-        if args.command == "chat":
-            return _chat(settings)
-        if args.eval_command == "threshold":
-            return _eval_threshold(settings, args.gold, args.retriever)
-        if args.eval_command == "generation":
-            return _eval_generation(settings, args)
-        return _eval_retrieval(settings, args.gold, args.retriever)
+        try:
+            return _dispatch(settings, args)
+        except ServiceError as exc:
+            # A backend (the assistant model or the ticketing system) is unreachable even
+            # after retries. Report the polite message and exit non-zero rather than dump a
+            # traceback (spec §10). `chat` handles its own degradation per turn, so it does
+            # not reach here.
+            print(exc.user_message, file=sys.stderr)
+            return 1
 
     parser.print_help()
     return 0

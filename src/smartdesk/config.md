@@ -10,7 +10,8 @@ set rather than failing deep in a later call (spec §1 "Validation by type", §1
 ## Public interface (the seam)
 
 - `Settings` — `pydantic-settings` model: OpenAI (`openai_api_key`, `openai_model`,
-  `embedding_model`), Jira (`jira_*`), and storage (`chroma_path`, default `./.chroma`).
+  `embedding_model`), `ticketing_backend` (`"jira"` | `"fake"`, default `"jira"`), Jira
+  (`jira_*`), and storage (`chroma_path`, default `./.chroma`).
 - `get_settings(env_file=".env") -> Settings` — load + validate.
 - `ConfigError` — raised with a message listing all missing/invalid keys.
 
@@ -19,6 +20,12 @@ set rather than failing deep in a later call (spec §1 "Validation by type", §1
 Validating once, up front, and aggregating all problems into one message is friendlier than
 a stack trace from the first missing key. `get_settings(env_file=None)` lets tests validate
 purely from monkeypatched environment variables without reading a real `.env`.
+
+The Jira keys stay **required on the default path**, so the production config still fails
+fast naming every missing key. Setting `TICKETING_BACKEND=fake` selects the in-memory
+ticketing adapter and relaxes that requirement (a before-validator fills placeholder Jira
+values that are never used, since the Jira adapter isn't constructed in that mode) — so the
+whole agent runs end to end with no Jira credentials, for demos and offline trials (spec §10).
 
 ## How to use
 

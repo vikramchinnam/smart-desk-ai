@@ -4,8 +4,15 @@ All secrets are read from the environment (or a local ``.env``); nothing is hard
 ``get_settings`` fails fast with a clear, aggregated message listing any missing keys.
 """
 
-from pydantic import ValidationError
+from typing import Any, Literal
+
+from pydantic import ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Placeholder stamped into the Jira fields when the fake ticketing backend is selected, so
+# the required-field validation passes without live credentials (see the before-validator).
+# The Jira adapter is never constructed in that mode, so the value is never used.
+_FAKE_JIRA_PLACEHOLDER = "unused-fake-backend"
 
 
 class ConfigError(RuntimeError):
@@ -27,7 +34,13 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-4o-mini"
     embedding_model: str = "text-embedding-3-small"
 
-    # Jira
+    # Ticketing backend: the production Jira adapter, or an in-memory fake so the app runs
+    # end to end without Jira credentials (demos, offline trials; spec §10). The fake is
+    # process-local, so tickets created in one process aren't visible to another — exercise
+    # it through a single long-lived process (``smartdesk chat`` or ``smartdesk serve``).
+    ticketing_backend: Literal["jira", "fake"] = "jira"
+
+    # Jira (required only when ticketing_backend == "jira")
     jira_base_url: str
     jira_email: str
     jira_api_token: str
@@ -36,6 +49,36 @@ class Settings(BaseSettings):
     # Storage
     chroma_path: str = "./.chroma"
     ticket_map_path: str = "./tickets.db"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _allow_fake_backend_without_jira(cls, data: Any) -> Any:
+        """When the fake backend is selected, fill placeholder Jira fields.
+
+        This keeps the Jira fields *required* on the default (production) path — so
+        ``get_settings`` still fails fast naming every missing key — while letting the fake
+        backend run with no Jira credentials. The project key defaults to ``SD`` so fake
+        ticket ids read naturally (``SD-1``); any explicitly-set value is respected.
+        """
+        if not isinstance(data, dict):
+            return data
+        backend = next(
+            (data[k] for k in data if k.lower() == "ticketing_backend"),
+            "jira",
+        )
+        if str(backend).lower() != "fake":
+            return data
+        present = {k.lower() for k in data}
+        defaults = {
+            "jira_base_url": _FAKE_JIRA_PLACEHOLDER,
+            "jira_email": _FAKE_JIRA_PLACEHOLDER,
+            "jira_api_token": _FAKE_JIRA_PLACEHOLDER,
+            "jira_project_key": "SD",
+        }
+        for field, value in defaults.items():
+            if field not in present:
+                data[field] = value
+        return data
 
 
 def get_settings(env_file: str | None = ".env") -> Settings:

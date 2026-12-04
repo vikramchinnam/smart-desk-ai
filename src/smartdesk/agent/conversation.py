@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from smartdesk.agent.graph import build_graph
 from smartdesk.agent.nodes import AgentDeps, ConversationState, Pending
 from smartdesk.models import Citation
+from smartdesk.resilience import ServiceError
 
 
 class Reply(BaseModel):
@@ -52,7 +53,16 @@ class Conversation:
             "draft_issue": self._draft_issue,
             "citations": [],
         }
-        result: ConversationState = self._graph.invoke(state)  # type: ignore[assignment]
+        try:
+            result: ConversationState = self._graph.invoke(state)  # type: ignore[assignment]
+        except ServiceError as exc:
+            # A backend (the assistant model or the ticketing system) is unreachable even
+            # after retries. Degrade politely: show the employee a plain message and leave
+            # session state (email, pending confirmation/selection) untouched, so simply
+            # repeating the turn retries once the backend recovers (spec §10).
+            self._history.append(("user", message))
+            self._history.append(("assistant", exc.user_message))
+            return Reply(text=exc.user_message)
 
         self._email = result.get("email")
         self._pending = result.get("pending")
