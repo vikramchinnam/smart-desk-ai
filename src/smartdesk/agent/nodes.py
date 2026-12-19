@@ -113,8 +113,8 @@ _REPLY_TO_RE = re.compile(
     r"^\s*reply(?:\s+to)?\s+([A-Za-z][A-Za-z0-9]*-\d+)\s*[:,-]?\s*(.*)$",
     re.IGNORECASE | re.DOTALL,
 )
-_YES = {"yes", "y", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "create", "go", "please"}
-_NO = {"no", "n", "nope", "nah", "cancel", "stop", "don't", "dont", "nevermind"}
+_YES = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "create", "go", "please"}
+_NO = {"no", "nope", "nah", "cancel", "stop", "don't", "dont", "nevermind"}
 
 
 def _extract_email(text: str) -> str | None:
@@ -123,19 +123,29 @@ def _extract_email(text: str) -> str | None:
     return match.group(0) if match else None
 
 
-# Words that may accompany a yes without changing it ("yes, go ahead and create it please").
+# Words that may accompany a yes without changing it ("yes, go ahead and create it please"),
+# including giving an email with it ("yes, my email is dana@x.com").
 _AGREEMENT = {
     "ahead", "do", "it", "that", "this", "one", "raise", "open", "file", "log", "submit",
     "send", "a", "the", "ticket", "reply", "for", "me", "then", "thanks", "thank", "you",
     "right", "correct", "sounds", "good", "great", "fine", "perfect", "absolutely",
-    "definitely",
+    "definitely", "and", "now", "just", "so", "alright", "cool", "works", "of", "course",
+    "i", "i'd", "id", "would", "like", "love", "that's", "thats", "let's", "lets", "it's",
+    "its", "i'm", "im", "my", "email", "is", "here",
 }  # fmt: skip
-_WORD_RE = re.compile(r"[a-z']+")
+# Phrases that read as agreement even though they contain a no-word.
+_AGREEING_PHRASES = re.compile(r"\bno (?:problem|worries)\b|\bn/a\b")
+# Words with inner apostrophes ("that's"), so quotes around a word ("'yes'") don't stick.
+_WORD_RE = re.compile(r"[a-z]+(?:'[a-z]+)*")
 
 
 def _words(text: str) -> list[str]:
-    """The lower-cased words of ``text``, ignoring punctuation and any email address."""
-    return _WORD_RE.findall(_EMAIL_RE.sub(" ", text.lower()))
+    """The lower-cased words of ``text``, ignoring punctuation and any email address.
+
+    "No problem" / "no worries" / "N/A" become "fine", so they never read as a refusal.
+    """
+    text = _AGREEING_PHRASES.sub(" fine ", _EMAIL_RE.sub(" ", text.lower()))
+    return _WORD_RE.findall(text)
 
 
 def _is_yes(text: str) -> bool:
@@ -143,16 +153,19 @@ def _is_yes(text: str) -> bool:
 
     "Yes, go ahead" and "please do" agree; "please raise a ticket, my laptop won't boot" or
     "please change the summary" do not — they say something new, so they must never confirm
-    a pending action (HITL) or stand in for an earlier question.
+    a pending action (HITL) or stand in for an earlier question. A lone "y" also agrees.
     """
     words = _words(text)
+    if words == ["y"]:
+        return True
     return any(w in _YES for w in words) and all(w in _YES or w in _AGREEMENT for w in words)
 
 
 def _is_no(text: str) -> bool:
-    """A refusal: the message opens with a no-word ("no", "no, thanks", "cancel that")."""
+    """A refusal: the message opens with a no-word ("no", "no, thanks", "cancel that"),
+    or is a lone "n"."""
     words = _words(text)
-    return bool(words) and words[0] in _NO
+    return words == ["n"] or (bool(words) and words[0] in _NO)
 
 
 def _is_email_reply(text: str) -> bool:
