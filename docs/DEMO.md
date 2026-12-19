@@ -531,3 +531,48 @@ flowchart LR
 **Proves:** §10 rubric E/F — backend failures degrade politely with retry (no crash), secrets
 stay in `.env`, the canonical diagram is committed and renders, and clone→install→run works via
 the fake backend. **Remaining manual step:** record the 3–5 min demo video (this log is the script).
+
+---
+
+## Deploy — Docker (backend + UI via docker-compose)  ✅ _built & run locally_
+
+**Delivered:** one image (`Dockerfile`) that runs as two services in `docker-compose.yml`: the
+FastAPI backend and the Streamlit UI. They share a `smartdesk-data` volume for the Chroma index
+and the ticket map. On first start the entrypoint builds the index; the API healthcheck makes
+the UI wait until the backend is ready.
+
+**Run it:**
+
+```bash
+docker compose up --build -d            # reads OPENAI_API_KEY from .env; ticketing=fake by default
+docker compose logs api
+# -> [entrypoint] no index at /data/chroma — building it from kb/ (first run)…
+# -> Indexed 59 chunks from 'kb' into '/data/chroma'.
+# -> Uvicorn running on http://0.0.0.0:8000
+
+curl -s localhost:8000/health           # -> {"status":"ok"}
+curl -s -X POST localhost:8000/chat -H 'Content-Type: application/json' \
+     -d '{"message":"how do I set up the VPN?"}'
+# -> {reply: "To set up the VPN, please follow these steps: 1. Open the NovaTech Software Center…",
+#     citations: [it-vpn-setup]}
+open http://localhost:8501              # UI loads and answers (checked by hand)
+```
+
+Verified on Docker Desktop (engine 29.10.2, Windows 11 / WSL 2). Image size ≈ 3.1 GB, because
+it uses the full `python:3.12` base. Slimming it is a listed follow-up.
+
+**Architecture slice:** how the deployment is laid out:
+
+```mermaid
+flowchart LR
+    USER["browser"]:::on --> UI["ui container<br/>Streamlit :8501"]:::on
+    UI -->|HTTP SMARTDESK_API_URL| API["api container<br/>FastAPI :8000"]:::on
+    API --> VOL[("smartdesk-data volume<br/>/data/chroma · /data/tickets.db")]:::on
+    API --> OAI["OpenAI"]:::on
+    API -.->|TICKETING_BACKEND=jira| JIRA["Jira"]:::off
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** the app runs from one command with no local Python setup. The index is built on
+first start and kept across restarts, and the UI only talks to the backend over HTTP.
