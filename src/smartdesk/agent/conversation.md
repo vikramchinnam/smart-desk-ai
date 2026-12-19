@@ -7,11 +7,15 @@ and the single owner of the session's memory.
 
 ## Public interface (the seam)
 
-- `Conversation(deps: AgentDeps)` — a stateful multi-turn session.
+- `Conversation(deps: AgentDeps, recorder: TraceRecorder | None = None)` — a stateful
+  multi-turn session. Its dependencies are wrapped with [`traced_deps`](trace.md), so every
+  turn is traced.
   - `send(message) -> Reply` — advance the conversation one turn and return SmartDesk's
     reply.
   - `email` — the self-asserted email established this session, if any (spec §9).
-- `Reply` — one turn's response: `text` plus `citations` (empty unless it's an answer).
+- `Reply` — one turn's response: `text` plus `citations` (empty unless it's an answer),
+  `route` (the flow the turn took) and `trace` (the route and each backend call, in order —
+  also on a degraded turn, where the failed call is marked).
 
 ## Why it's shaped this way
 

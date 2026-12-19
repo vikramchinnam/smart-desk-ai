@@ -18,6 +18,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
 from smartdesk.agent.nodes import AgentDeps, AgentNodes, ConversationState
+from smartdesk.agent.trace import TraceRecorder
 
 # Route label (set by AgentNodes.ingest) -> node name. The capability labels match
 # smartdesk.agent.intents.Intent values; "confirm"/"select" are the pending follow-ups.
@@ -35,13 +36,23 @@ _ROUTES: dict[Hashable, str] = {
 }
 
 
-def build_graph(deps: AgentDeps) -> CompiledStateGraph[ConversationState]:
+def build_graph(
+    deps: AgentDeps, recorder: TraceRecorder | None = None
+) -> CompiledStateGraph[ConversationState]:
     """Compile the conversation graph wired to ``deps``.
 
     The returned graph is pure over its input state: given a turn's state in, it returns the
     next state out. The caller persists that state across turns (see ``Conversation``).
+    With a ``recorder``, the route chosen for each turn is recorded on it.
     """
     nodes = AgentNodes(deps)
+
+    def route(state: ConversationState) -> str:
+        chosen = nodes.route(state)
+        if recorder is not None:
+            recorder.record("router", "route", chosen)
+        return chosen
+
     builder: StateGraph[ConversationState] = StateGraph(ConversationState)
 
     builder.add_node("ingest", nodes.ingest)
@@ -57,7 +68,7 @@ def build_graph(deps: AgentDeps) -> CompiledStateGraph[ConversationState]:
     builder.add_node("out_of_scope", nodes.out_of_scope)
 
     builder.add_edge(START, "ingest")
-    builder.add_conditional_edges("ingest", nodes.route, _ROUTES)
+    builder.add_conditional_edges("ingest", route, _ROUTES)
     for node in _ROUTES.values():  # every capability node ends the turn
         builder.add_edge(node, END)
 

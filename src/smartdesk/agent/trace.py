@@ -1,0 +1,170 @@
+"""Per-turn trace of what the agent did: the route it chose and every backend call it made.
+
+A :class:`TraceRecorder` collects :class:`TraceEvent` records for one turn. It is fed from
+two places, neither of which touches node logic:
+
+- the graph's conditional edge records the **route** chosen for the turn
+  (see :func:`~smartdesk.agent.graph.build_graph`), and
+- :func:`traced_deps` wraps each injected dependency (intent classifier, knowledge-base
+  retriever, answer model, ticketing port) in a thin proxy that records each call and its
+  outcome, then delegates unchanged.
+
+The :class:`~smartdesk.agent.conversation.Conversation` facade drains the recorder after
+each turn and returns the events on its ``Reply``, so the API and the Streamlit UI can show
+a live trace and an audit log. Event details carry counts, ids and the session email the
+call ran as — never message text or ticket content.
+"""
+
+from collections.abc import Callable
+from datetime import datetime
+from typing import Literal, TypeVar
+
+from pydantic import BaseModel
+
+from smartdesk.agent.answer import Answerer, Retriever
+from smartdesk.agent.intents import Intent, IntentClassifier
+from smartdesk.agent.nodes import AgentDeps
+from smartdesk.models import RetrievedChunk, Ticket, TicketDraft
+from smartdesk.resilience import ServiceError
+from smartdesk.ticketing.port import TicketingPort
+
+Component = Literal["router", "assistant_model", "knowledge_base", "ticketing"]
+
+_T = TypeVar("_T")
+
+
+class TraceEvent(BaseModel):
+    """One step of a turn: which component acted, what it did, and a short outcome."""
+
+    at: datetime
+    component: Component
+    action: str
+    detail: str = ""
+    ok: bool = True
+
+
+class TraceRecorder:
+    """Collects the events of the turn in progress; :meth:`drain` hands them over and resets."""
+
+    def __init__(self, clock: Callable[[], datetime] = datetime.now) -> None:
+        self._clock = clock
+        self._events: list[TraceEvent] = []
+
+    def record(
+        self, component: Component, action: str, detail: str = "", *, ok: bool = True
+    ) -> None:
+        self._events.append(
+            TraceEvent(at=self._clock(), component=component, action=action, detail=detail, ok=ok)
+        )
+
+    def drain(self) -> list[TraceEvent]:
+        events, self._events = self._events, []
+        return events
+
+    def call(
+        self,
+        component: Component,
+        action: str,
+        fn: Callable[[], _T],
+        describe: Callable[[_T], str],
+        context: str = "",
+    ) -> _T:
+        """Run ``fn``, record its outcome via ``describe``, and return its result.
+
+        A :class:`ServiceError` is recorded as a failed event and re-raised, so the trace
+        shows which backend was down when the turn degrades.
+        """
+        try:
+            result = fn()
+        except ServiceError:
+            self.record(component, action, _join("unavailable", context), ok=False)
+            raise
+        self.record(component, action, _join(describe(result), context))
+        return result
+
+
+def _join(*parts: str) -> str:
+    return "  ".join(p for p in parts if p)
+
+
+class _TracedClassifier:
+    def __init__(self, inner: IntentClassifier, rec: TraceRecorder) -> None:
+        self._inner, self._rec = inner, rec
+
+    def classify(self, message: str, history: list[tuple[str, str]]) -> Intent:
+        return self._rec.call(
+            "assistant_model",
+            "classify",
+            lambda: self._inner.classify(message, history),
+            lambda intent: f"intent={intent.value}",
+        )
+
+
+class _TracedRetriever:
+    def __init__(self, inner: Retriever, rec: TraceRecorder) -> None:
+        self._inner, self._rec = inner, rec
+
+    def retrieve(self, question: str, k: int = 5) -> list[RetrievedChunk]:
+        def describe(chunks: list[RetrievedChunk]) -> str:
+            top = f"  top={max(c.score for c in chunks):.2f}" if chunks else ""
+            return f"hits={len(chunks)}{top}"
+
+        return self._rec.call(
+            "knowledge_base", "search", lambda: self._inner.retrieve(question, k=k), describe
+        )
+
+
+class _TracedAnswerer:
+    def __init__(self, inner: Answerer, rec: TraceRecorder) -> None:
+        self._inner, self._rec = inner, rec
+
+    def generate(self, question: str, chunks: list[RetrievedChunk]) -> str:
+        return self._rec.call(
+            "assistant_model",
+            "generate",
+            lambda: self._inner.generate(question, chunks),
+            lambda _answer: f"passages={len(chunks)}",
+        )
+
+
+class _TracedPort:
+    def __init__(self, inner: TicketingPort, rec: TraceRecorder) -> None:
+        self._inner, self._rec = inner, rec
+
+    def create_ticket(self, draft: TicketDraft) -> Ticket:
+        return self._rec.call(
+            "ticketing",
+            "create",
+            lambda: self._inner.create_ticket(draft),
+            lambda ticket: ticket.id,
+            f"on_behalf={draft.email}",
+        )
+
+    def list_tickets_for(self, email: str) -> list[Ticket]:
+        return self._rec.call(
+            "ticketing",
+            "list",
+            lambda: self._inner.list_tickets_for(email),
+            lambda tickets: f"tickets={len(tickets)}",
+            f"on_behalf={email}",
+        )
+
+    def add_comment(self, email: str, ticket_id: str, text: str) -> bool:
+        return self._rec.call(
+            "ticketing",
+            "comment",
+            lambda: self._inner.add_comment(email, ticket_id, text),
+            lambda posted: ticket_id if posted else f"{ticket_id} refused",
+            f"on_behalf={email}",
+        )
+
+
+def traced_deps(deps: AgentDeps, recorder: TraceRecorder) -> AgentDeps:
+    """``deps`` with every backend wrapped so each call is recorded on ``recorder``."""
+    return AgentDeps(
+        retriever=_TracedRetriever(deps.retriever, recorder),
+        answerer=_TracedAnswerer(deps.answerer, recorder),
+        port=_TracedPort(deps.port, recorder),
+        email_map=deps.email_map,
+        classifier=_TracedClassifier(deps.classifier, recorder),
+    )

@@ -206,6 +206,11 @@ The same agent is exposed over a **FastAPI** backend and driven from a **Streaml
 client, so all three flows can be exercised in a browser. The CLI path above remains the
 seam tests and eval drive.
 
+The page is laid out as a console: the chat on the left; on the right a **Live trace** of the
+last turn (the route chosen, then each backend call: intent classifier, knowledge-base search,
+answer model, ticketing) and a running **Audit log** of every backend call this session, with
+the email each ticketing call ran as. A header shows the current flow and the session's email.
+
 ```bash
 uv run smartdesk serve                                   # FastAPI backend on :8000
 uv run streamlit run src/smartdesk/ui/streamlit_app.py   # chat client (separate terminal)
@@ -217,7 +222,8 @@ business logic, only a session registry and HTTP schemas:
 
 - `GET /health` — liveness probe.
 - `POST /chat` — `{"message": "...", "session_id": "..."}` → `{"session_id", "reply",
-  "citations", "email"}`. Omit `session_id` to start a session; echo the returned id on every
+  "citations", "email", "route", "trace"}` (`route` is the flow the turn took; `trace` lists
+  its steps, see [`trace.py`](src/smartdesk/agent/trace.py)). Omit `session_id` to start a session; echo the returned id on every
   following turn so session memory (identity, pending confirmation, ticket selection) carries
   forward. Interactive API docs are served at `/docs`.
 
