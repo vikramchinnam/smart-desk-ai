@@ -106,7 +106,8 @@ class AgentDeps:
     classifier: IntentClassifier
 
 
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+# The domain is dot-separated labels, so a sentence's full stop is never part of the email.
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # "reply to SD-6: it's a Dell" (also "reply SD-6 - ..."): an explicit reply to one ticket.
 _REPLY_TO_RE = re.compile(
     r"^\s*reply(?:\s+to)?\s+([A-Za-z][A-Za-z0-9]*-\d+)\s*[:,-]?\s*(.*)$",
@@ -122,18 +123,36 @@ def _extract_email(text: str) -> str | None:
     return match.group(0) if match else None
 
 
-def _norm(text: str) -> str:
-    return text.strip().lower().strip(".!?,")
+# Words that may accompany a yes without changing it ("yes, go ahead and create it please").
+_AGREEMENT = {
+    "ahead", "do", "it", "that", "this", "one", "raise", "open", "file", "log", "submit",
+    "send", "a", "the", "ticket", "reply", "for", "me", "then", "thanks", "thank", "you",
+    "right", "correct", "sounds", "good", "great", "fine", "perfect", "absolutely",
+    "definitely",
+}  # fmt: skip
+_WORD_RE = re.compile(r"[a-z']+")
+
+
+def _words(text: str) -> list[str]:
+    """The lower-cased words of ``text``, ignoring punctuation and any email address."""
+    return _WORD_RE.findall(_EMAIL_RE.sub(" ", text.lower()))
 
 
 def _is_yes(text: str) -> bool:
-    n = _norm(text)
-    return bool(n) and (n in _YES or n.split()[0] in _YES)
+    """An explicit agreement: a yes-word, and nothing but agreement words around it.
+
+    "Yes, go ahead" and "please do" agree; "please raise a ticket, my laptop won't boot" or
+    "please change the summary" do not — they say something new, so they must never confirm
+    a pending action (HITL) or stand in for an earlier question.
+    """
+    words = _words(text)
+    return any(w in _YES for w in words) and all(w in _YES or w in _AGREEMENT for w in words)
 
 
 def _is_no(text: str) -> bool:
-    n = _norm(text)
-    return bool(n) and (n in _NO or n.split()[0] in _NO)
+    """A refusal: the message opens with a no-word ("no", "no, thanks", "cancel that")."""
+    words = _words(text)
+    return bool(words) and words[0] in _NO
 
 
 def _is_email_reply(text: str) -> bool:
