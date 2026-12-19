@@ -10,7 +10,7 @@ issue as a `reporter:<email>` label, because Jira's own reporter is always the S
 
 ## Public interface (the seam)
 
-- `JiraAdapter(base_url, email, api_token, project_key, *, post=None)` —
+- `JiraAdapter(base_url, email, api_token, project_key, *, post=None, get=None)` —
   `create_ticket(draft) -> Ticket` and `list_tickets_for(email) -> list[Ticket]`.
 - `issue_payload(project_key, draft) -> Json` — pure function building the create body.
 - `search_payload(project_key, email) -> Json` — pure function building the label-scoped
@@ -32,6 +32,12 @@ issue as a `reporter:<email>` label, because Jira's own reporter is always the S
   check, every returned issue is re-checked for the exact label in code before it is
   returned. `_status_from_jira` maps the status by exact name, falling back to Jira's
   status category (new / indeterminate / done). `_adf_text` flattens comment bodies.
+- **Jira search lags creation by a few seconds**, so a status check right after creating a
+  ticket could miss it. The adapter remembers the keys it created for each reporter label
+  (in process) and fetches any that search didn't return directly by key with
+  `GET /rest/api/3/issue/{key}`, which is immediately consistent. Fetched issues get the same
+  label check. A key is forgotten once search returns it, or if Jira says it was deleted
+  (404). The read transport is injected as `get`, like `post`.
 - **Every call is resilient** (spec §10). The HTTP send has a 10s timeout, and each
   operation runs under [`call_jira`](../resilience.md): transient failures (timeout, dropped
   connection, 429, 5xx) are retried with backoff, and an exhausted or malformed-response
@@ -52,4 +58,7 @@ mine = adapter.list_tickets_for(my_email)   # -> [Ticket(...), ...] newest first
 mandatory fields, reporter label, optional category/priority, Critical → Highest) and create
 via an injected transport; search payload scoping, case-insensitivity and quote-escaping; a
 read that maps live status (by name, then status category) and comments; and the in-code
-drop of any issue that lacks the exact reporter label.
+drop of any issue that lacks the exact reporter label. A stub Jira with a lagging search index
+covers the fetch-by-key path: a just-created ticket is found before search has it, is no
+longer fetched once search does, is never fetched for another employee, and is skipped if
+deleted or relabelled.

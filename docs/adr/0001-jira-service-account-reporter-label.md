@@ -49,6 +49,11 @@ Employee on the ticket itself:
   Acceptable here: the trust boundary is SmartDesk's API surface, not the Jira UI.
 - Tickets created in Jira by hand only show up in an Employee's status lookups if they carry
   the matching `reporter:` label.
+- Jira's search index lags creation by a few seconds. To cover a status check right after
+  creating a ticket, the adapter also fetches the keys it just created directly by key
+  (immediately consistent), with the same label check. This memory lives in the adapter,
+  and the API builds one adapter per chat session. So a *different* session checking within
+  those few seconds can still miss a new ticket.
 - Priority `Critical` maps to Jira's `Highest`. Unnamed workflow statuses (for example
   "Waiting for Customer") map by Jira status category: new → Open, in progress →
   In Progress, done → Resolved.

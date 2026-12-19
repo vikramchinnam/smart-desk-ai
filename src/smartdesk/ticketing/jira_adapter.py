@@ -21,6 +21,7 @@ See ``docs/adr/0001-jira-service-account-reporter-label.md``.
 import json
 from collections.abc import Callable
 from typing import Any
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from smartdesk.models import Ticket, TicketDraft, TicketStatus
@@ -30,6 +31,8 @@ from smartdesk.resilience import call_jira
 Json = dict[str, Any]
 # A transport: (url, json_body, (email, token)) -> parsed JSON response.
 Post = Callable[[str, Json, tuple[str, str]], Json]
+# A read transport: (url, (email, token)) -> parsed JSON response.
+Get = Callable[[str, tuple[str, str]], Json]
 
 _ISSUE_TYPE = "Task"
 # Cap on a single Jira HTTP round-trip, so a hung connection surfaces as a retryable
@@ -125,15 +128,16 @@ def _adf_text(node: Json) -> str:
     return "".join(_adf_text(child) for child in node.get("content", []))
 
 
-def _urllib_post(url: str, body: Json, auth: tuple[str, str]) -> Json:
+def _send(url: str, auth: tuple[str, str], body: Json | None = None) -> Json:
+    """One JSON HTTP round-trip with basic auth: POST when ``body`` is given, else GET."""
     import base64
 
     email, token = auth
     credentials = base64.b64encode(f"{email}:{token}".encode()).decode("ascii")
     request = Request(
         url,
-        data=json.dumps(body).encode("utf-8"),
-        method="POST",
+        data=json.dumps(body).encode("utf-8") if body is not None else None,
+        method="POST" if body is not None else "GET",
         headers={
             "Authorization": f"Basic {credentials}",
             "Content-Type": "application/json",
@@ -145,8 +149,22 @@ def _urllib_post(url: str, body: Json, auth: tuple[str, str]) -> Json:
         return parsed
 
 
+def _urllib_post(url: str, body: Json, auth: tuple[str, str]) -> Json:
+    return _send(url, auth, body)
+
+
+def _urllib_get(url: str, auth: tuple[str, str]) -> Json:
+    return _send(url, auth)
+
+
 class JiraAdapter:
-    """Create Jira Cloud issues on behalf of the agent (spec §2, §7.2)."""
+    """Create Jira Cloud issues on behalf of the agent (spec §2, §7.2).
+
+    Jira's search index lags issue creation by a few seconds, so a status check right after
+    a ticket is created could miss it. The adapter therefore remembers the keys it created
+    for each reporter label (in process) and fetches any the search didn't return directly
+    by key, which is immediately consistent. A key is forgotten once search returns it.
+    """
 
     def __init__(
         self,
@@ -156,11 +174,15 @@ class JiraAdapter:
         project_key: str,
         *,
         post: Post | None = None,
+        get: Get | None = None,
     ) -> None:
         self._base = base_url.rstrip("/")
         self._auth = (email, api_token)
         self._project = project_key
         self._post = post or _urllib_post
+        self._get = get or _urllib_get
+        # reporter label -> keys created by this adapter that search may not return yet.
+        self._recent: dict[str, list[str]] = {}
 
     def create_ticket(self, draft: TicketDraft) -> Ticket:
         # The whole operation (send + read the response) runs under call_jira, so a network
@@ -177,15 +199,18 @@ class JiraAdapter:
                 url=f"{self._base}/browse/{key}",
             )
 
-        return call_jira(_create)
+        ticket = call_jira(_create)
+        self._recent.setdefault(reporter_label(draft.email), []).append(ticket.id)
+        return ticket
 
     def list_tickets_for(self, email: str) -> list[Ticket]:
         """Fetch this employee's tickets with live status via a label-scoped JQL search.
 
         The scope is the JQL built by :func:`search_payload` (exact ``reporter:<email>``
-        label), and every returned issue is re-checked for that label in code before it is
-        handed back, so no other employee's issue can leak through (spec §9). An unknown
-        email matches nothing and yields an empty list, without revealing whether it exists.
+        label), and every issue, whether from search or fetched by key, is re-checked for
+        that label in code before it is handed back, so no other employee's issue can leak
+        through (spec §9). An unknown email matches nothing and yields an empty list,
+        without revealing whether it exists.
         """
         label = reporter_label(email)
 
@@ -195,20 +220,41 @@ class JiraAdapter:
                 search_payload(self._project, email),
                 self._auth,
             )
-            tickets: list[Ticket] = []
-            for issue in response.get("issues", []):
-                fields = issue.get("fields", {})
-                if label not in fields.get("labels", []):
-                    continue
-                tickets.append(
-                    Ticket(
-                        id=issue["key"],
-                        status=_status_from_jira(fields.get("status", {})),
-                        summary=fields.get("summary", ""),
-                        url=f"{self._base}/browse/{issue['key']}",
-                        comments=_comment_texts(fields.get("comment", {})),
-                    )
-                )
-            return tickets
+            found = [
+                self._ticket(issue)
+                for issue in response.get("issues", [])
+                if _has_label(issue, label)
+            ]
+            found_ids = {t.id for t in found}
+            pending = [k for k in self._recent.get(label, []) if k not in found_ids]
+            self._recent[label] = pending
+            unindexed = [t for k in reversed(pending) if (t := self._fetch(k, label))]
+            return unindexed + found
 
         return call_jira(_search)
+
+    def _fetch(self, key: str, label: str) -> Ticket | None:
+        """Read one issue by key; None if it was deleted or no longer carries ``label``."""
+        fields = ",".join(search_payload(self._project, "")["fields"])
+        try:
+            issue = self._get(f"{self._base}/rest/api/3/issue/{key}?fields={fields}", self._auth)
+        except HTTPError as error:
+            if error.code == 404:
+                self._recent[label] = [k for k in self._recent.get(label, []) if k != key]
+                return None
+            raise
+        return self._ticket(issue) if _has_label(issue, label) else None
+
+    def _ticket(self, issue: Json) -> Ticket:
+        fields = issue.get("fields", {})
+        return Ticket(
+            id=issue["key"],
+            status=_status_from_jira(fields.get("status", {})),
+            summary=fields.get("summary", ""),
+            url=f"{self._base}/browse/{issue['key']}",
+            comments=_comment_texts(fields.get("comment", {})),
+        )
+
+
+def _has_label(issue: Json, label: str) -> bool:
+    return label in issue.get("fields", {}).get("labels", [])

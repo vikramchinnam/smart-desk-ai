@@ -391,6 +391,101 @@ def test_jira_status_maps_by_name_then_status_category(
     assert adapter.list_tickets_for("dana@novatech.example")[0].status is expected
 
 
+class FakeJira:
+    """A stub Jira whose search index lags behind issue creation, like the real one."""
+
+    def __init__(self) -> None:
+        self.issues: dict[str, dict] = {}
+        self.indexed: set[str] = set()
+        self.gets: list[str] = []
+
+    def post(self, url: str, body: dict, auth: tuple[str, str]) -> dict:
+        if url.endswith("/rest/api/3/issue"):
+            key = f"SD-{len(self.issues) + 1}"
+            fields = body["fields"]
+            self.issues[key] = _issue(key, fields["labels"])
+            return {"key": key}
+        wanted = body["jql"].split('labels = "')[1].split('"')[0]
+        hits = [
+            self.issues[k]
+            for k in sorted(self.indexed, reverse=True)
+            if wanted in self.issues[k]["fields"]["labels"]
+        ]
+        return {"issues": hits}
+
+    def get(self, url: str, auth: tuple[str, str]) -> dict:
+        key = url.split("/issue/")[1].split("?")[0]
+        self.gets.append(key)
+        if key not in self.issues:
+            raise HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+        return self.issues[key]
+
+
+def _lagging_adapter(jira: FakeJira) -> JiraAdapter:
+    return JiraAdapter(
+        "https://x.atlassian.net", "a@b.example", "tok", "SD", post=jira.post, get=jira.get
+    )
+
+
+def test_a_just_created_ticket_shows_up_before_jira_search_indexes_it() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    created = adapter.create_ticket(_draft())
+
+    found = adapter.list_tickets_for("dana@novatech.example")
+
+    assert [t.id for t in found] == [created.id]  # fetched by key, not from search
+    assert jira.gets == [created.id]
+
+
+def test_a_created_ticket_stops_being_fetched_once_search_has_it() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    created = adapter.create_ticket(_draft())
+    jira.indexed.add(created.id)
+
+    assert [t.id for t in adapter.list_tickets_for("dana@novatech.example")] == [created.id]
+    assert jira.gets == []  # search returned it, so no direct fetch is needed
+
+
+def test_recent_tickets_are_newest_first_ahead_of_indexed_ones() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    older = adapter.create_ticket(_draft(summary="Laptop"))
+    jira.indexed.add(older.id)
+    newer = adapter.create_ticket(_draft(summary="VPN"))
+
+    found = adapter.list_tickets_for("dana@novatech.example")
+    assert [t.id for t in found] == [newer.id, older.id]
+
+
+def test_another_employee_never_gets_someone_elses_recent_ticket() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    adapter.create_ticket(_draft(email="dana@novatech.example"))
+
+    assert adapter.list_tickets_for("erin@novatech.example") == []
+    assert jira.gets == []  # Dana's ticket isn't even fetched for Erin
+
+
+def test_a_recent_ticket_deleted_in_jira_is_skipped_not_an_error() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    created = adapter.create_ticket(_draft())
+    del jira.issues[created.id]
+
+    assert adapter.list_tickets_for("dana@novatech.example") == []
+
+
+def test_a_recent_ticket_whose_label_was_removed_is_not_returned() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    created = adapter.create_ticket(_draft())
+    jira.issues[created.id]["fields"]["labels"] = []
+
+    assert adapter.list_tickets_for("dana@novatech.example") == []
+
+
 def test_jira_adapter_read_returns_empty_for_no_matches() -> None:
     adapter = JiraAdapter(
         "https://novatech.atlassian.net/", "a@b.example", "tok", "SD",
