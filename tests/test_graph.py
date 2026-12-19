@@ -459,3 +459,45 @@ def test_no_with_a_comma_declines_a_pending_draft() -> None:
     reply = convo.send("no, thanks")
     assert "won't create" in reply.text.lower()
     assert port.created == {}
+
+
+def test_everyday_agreements_confirm_a_pending_draft() -> None:
+    agreements = [
+        "yes, go ahead and create it please",
+        "sure, no problem",
+        "ok, that's fine",
+        "yes I'd like that",
+        "yes please create it now",
+        "'yes'",
+        "no problem, go ahead",
+        "no worries, just create it",
+        "y",
+    ]
+    for agreement in agreements:
+        convo, _, port, _ = _conversation(Intent.ESCALATE)
+        convo.send("raise a ticket, my monitor flickers. I'm lee@novatech.example")
+        convo.send(agreement)
+        assert port.created, agreement
+
+
+def test_n_a_inside_a_message_is_not_a_refusal() -> None:
+    convo, _, port, _ = _conversation(Intent.ESCALATE)
+    convo.send("raise a ticket, my monitor flickers. I'm lee@novatech.example")
+    reply = convo.send("N/A, just create it")
+    assert "won't create" not in reply.text.lower()
+
+
+def test_a_lone_n_declines_a_pending_draft() -> None:
+    convo, _, port, _ = _conversation(Intent.ESCALATE)
+    convo.send("raise a ticket, my monitor flickers. I'm lee@novatech.example")
+    convo.send("n")
+    assert port.created == {}
+
+
+def test_accepting_the_offer_with_an_email_in_a_sentence_escalates_the_question() -> None:
+    convo, _, _, _ = _conversation(Intent.ANSWER, retriever=EmptyRetriever())
+    convo.send("what's the office parking policy?")
+    draft = convo.send("yes, my email is dana@novatech.example")
+    assert convo.email == "dana@novatech.example"
+    assert "create this ticket" in draft.text.lower()
+    assert "parking policy" in draft.text.lower()
