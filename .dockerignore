@@ -1,0 +1,23 @@
+# Keep the build context small and the image clean of local state.
+.git
+.github
+.venv
+.chroma
+.mypy_cache
+.ruff_cache
+.pytest_cache
+**/__pycache__
+*.py[cod]
+*.egg-info
+dist
+build
+tickets.db
+.env
+.env.*
+!.env.example
+# Dev-only; not needed to run the service.
+tests
+.agents
+.claude
+docs
+uv.lock

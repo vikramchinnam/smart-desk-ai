@@ -1,0 +1,59 @@
+# SmartDesk AI — local/demo deployment: the FastAPI backend and the Streamlit UI from one
+# image, sharing a persistent volume for the Chroma index and the ticket map.
+#
+#   OPENAI_API_KEY=sk-... docker compose up --build
+#   open http://localhost:8501   (UI)   and   http://localhost:8000/docs   (API)
+#
+# Runs with no Jira account by default (TICKETING_BACKEND=fake). For a real Jira, set
+# TICKETING_BACKEND=jira and the JIRA_* vars (in your shell or a local .env, which Compose
+# reads automatically). Only OPENAI_API_KEY is strictly required.
+
+services:
+  api:
+    build: .
+    image: smartdesk-ai
+    command: ["smartdesk", "serve", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY:?set OPENAI_API_KEY in your environment or a .env file}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      TICKETING_BACKEND: ${TICKETING_BACKEND:-fake}
+      JIRA_BASE_URL: ${JIRA_BASE_URL:-}
+      JIRA_EMAIL: ${JIRA_EMAIL:-}
+      JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
+      JIRA_PROJECT_KEY: ${JIRA_PROJECT_KEY:-}
+      CHROMA_PATH: /data/chroma
+      TICKET_MAP_PATH: /data/tickets.db
+      SMARTDESK_INGEST_ON_START: "1"   # build the index on first boot (idempotent)
+    volumes:
+      - smartdesk-data:/data
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 90s   # first boot ingests the KB before the server answers
+
+  ui:
+    build: .
+    image: smartdesk-ai
+    command:
+      - streamlit
+      - run
+      - src/smartdesk/ui/streamlit_app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --server.headless=true
+      - --browser.gatherUsageStats=false
+    environment:
+      SMARTDESK_API_URL: http://api:8000   # the UI only talks to the backend over HTTP
+    ports:
+      - "8501:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  smartdesk-data:
