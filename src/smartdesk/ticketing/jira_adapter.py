@@ -9,6 +9,13 @@ adapter end to end against a stub transport.
 Jira REST v3 takes the description as an Atlassian Document Format (ADF) node, not a plain
 string; :func:`_adf` wraps the text. The employee's ``category`` becomes a label and
 ``priority`` (when given) maps to the Jira priority name.
+
+**Service-account identity.** The configured Jira login is a service account that files
+every issue, so Jira's own ``reporter`` is always that account. Employees aren't Jira users,
+so the employee is recorded on the issue itself: an exact-match ``reporter:<email>`` label
+(what the read path searches on) plus a "Reported by" line in the description. Emails are
+lower-cased so a lookup isn't case sensitive.
+See ``docs/adr/0001-jira-service-account-reporter-label.md``.
 """
 
 import json
@@ -29,50 +36,74 @@ _ISSUE_TYPE = "Task"
 # timeout rather than blocking a turn indefinitely (spec §10).
 _HTTP_TIMEOUT = 10.0
 
+# Our priorities → Jira's stock priority scheme (Highest/High/Medium/Low/Lowest).
+_JIRA_PRIORITY = {"Critical": "Highest"}
 
-def _adf(text: str) -> Json:
-    """Wrap plain text as a minimal Atlassian Document Format paragraph (REST v3)."""
+# Fallback for workflow statuses we don't name (e.g. "To Do", "Waiting for Customer",
+# "Done"): Jira's fixed status categories.
+_STATUS_BY_CATEGORY = {
+    "new": TicketStatus.OPEN,
+    "indeterminate": TicketStatus.IN_PROGRESS,
+    "done": TicketStatus.RESOLVED,
+}
+
+
+def reporter_label(email: str) -> str:
+    """The exact-match Jira label that records which employee a ticket belongs to."""
+    return f"reporter:{email.strip().lower()}"
+
+
+def _adf(*paragraphs: str) -> Json:
+    """Wrap plain-text paragraphs as a minimal Atlassian Document Format doc (REST v3)."""
     return {
         "type": "doc",
         "version": 1,
-        "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}],
+        "content": [
+            {"type": "paragraph", "content": [{"type": "text", "text": text}]}
+            for text in paragraphs
+        ],
     }
 
 
 def issue_payload(project_key: str, draft: TicketDraft) -> Json:
     """Build the ``fields`` body for a Jira create-issue request from a draft."""
+    labels = [reporter_label(draft.email)]
+    if draft.category is not None:
+        labels.append(draft.category.value)
     fields: Json = {
         "project": {"key": project_key},
         "summary": draft.summary,
-        "description": _adf(draft.description),
+        "description": _adf(draft.description, f"Reported by: {draft.email}"),
         "issuetype": {"name": _ISSUE_TYPE},
+        "labels": labels,
     }
-    if draft.category is not None:
-        fields["labels"] = [draft.category.value]
     if draft.priority is not None:
-        fields["priority"] = {"name": draft.priority.value}
+        name = draft.priority.value
+        fields["priority"] = {"name": _JIRA_PRIORITY.get(name, name)}
     return {"fields": fields}
 
 
 def search_payload(project_key: str, email: str) -> Json:
     """Build a reporter-scoped JQL search body for the read path (spec §7.3, §9).
 
-    The JQL pins ``reporter`` to the asserted ``email`` and the project, so the server can
-    only ever return that reporter's tickets — the single-email query boundary is in the
-    JQL itself, not in any agent-visible instruction. ``email`` is passed as a bound JQL
-    string literal (quotes escaped) so it is a value, never injectable query syntax.
+    The JQL pins the project and the exact ``reporter:<email>`` label, so the server only
+    returns that employee's tickets: the single-email boundary is in the query, not in any
+    agent-visible instruction. The label is a quoted JQL string literal (quotes and
+    backslashes escaped), so a crafted "email" stays a value and can't inject query syntax.
     """
-    safe = email.replace("\\", "\\\\").replace('"', '\\"')
-    jql = f'project = "{project_key}" AND reporter = "{safe}" ORDER BY created DESC'
-    return {"jql": jql, "fields": ["summary", "status", "comment"]}
+    safe = reporter_label(email).replace("\\", "\\\\").replace('"', '\\"')
+    jql = f'project = "{project_key}" AND labels = "{safe}" ORDER BY created DESC'
+    return {"jql": jql, "fields": ["summary", "status", "comment", "labels"]}
 
 
-def _status_from_name(name: str) -> TicketStatus:
-    """Map a Jira status name onto :class:`TicketStatus`, defaulting to OPEN."""
-    for status in TicketStatus:
-        if status.value.lower() == name.strip().lower():
-            return status
-    return TicketStatus.OPEN
+def _status_from_jira(status: Json) -> TicketStatus:
+    """Map a Jira status onto :class:`TicketStatus`: exact name, else status category."""
+    name = str(status.get("name", "")).strip().lower()
+    for candidate in TicketStatus:
+        if candidate.value.lower() == name:
+            return candidate
+    category = status.get("statusCategory", {}).get("key", "")
+    return _STATUS_BY_CATEGORY.get(category, TicketStatus.OPEN)
 
 
 def _comment_texts(comment_field: Json) -> list[str]:
@@ -149,24 +180,30 @@ class JiraAdapter:
         return call_jira(_create)
 
     def list_tickets_for(self, email: str) -> list[Ticket]:
-        """Fetch this reporter's tickets with live status via a reporter-scoped JQL search.
+        """Fetch this employee's tickets with live status via a label-scoped JQL search.
 
-        The scope is the JQL built by :func:`search_payload` (``reporter = email``), so the
-        server never returns another reporter's issues (spec §9). An unknown email matches
-        nothing and yields an empty list — no disclosure of whether it exists.
+        The scope is the JQL built by :func:`search_payload` (exact ``reporter:<email>``
+        label), and every returned issue is re-checked for that label in code before it is
+        handed back, so no other employee's issue can leak through (spec §9). An unknown
+        email matches nothing and yields an empty list, without revealing whether it exists.
         """
+        label = reporter_label(email)
 
         def _search() -> list[Ticket]:
             response = self._post(
-                f"{self._base}/rest/api/3/search", search_payload(self._project, email), self._auth
+                f"{self._base}/rest/api/3/search/jql",
+                search_payload(self._project, email),
+                self._auth,
             )
             tickets: list[Ticket] = []
             for issue in response.get("issues", []):
                 fields = issue.get("fields", {})
+                if label not in fields.get("labels", []):
+                    continue
                 tickets.append(
                     Ticket(
                         id=issue["key"],
-                        status=_status_from_name(fields.get("status", {}).get("name", "")),
+                        status=_status_from_jira(fields.get("status", {})),
                         summary=fields.get("summary", ""),
                         url=f"{self._base}/browse/{issue['key']}",
                         comments=_comment_texts(fields.get("comment", {})),

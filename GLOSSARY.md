@@ -27,6 +27,10 @@ _Avoid_: Fallback, handoff
 A help request recorded on the external ticketing platform, created when SmartDesk escalates. Belongs to the Employee who raised it and carries a status that the Employee can later check.
 _Avoid_: Issue, case, request
 
+**Service Account**:
+The single Jira login SmartDesk uses to create and read every Support Ticket. Jira's own "reporter" field is therefore always the Service Account. The Employee a ticket belongs to is recorded on the ticket as a **Reporter Label** (`reporter:<email>`, lower-cased), and status lookups search on that label. See ADR-0001.
+_Avoid_: Bot user, admin account
+
 **Ticket Draft**:
 A proposed Support Ticket — the Employee's email, summary, and description (category and priority optional) — assembled and shown for review before anything is created. Its mandatory fields are guaranteed present by construction, and a ticket is created from it only after the Employee explicitly confirms (human-in-the-loop); SmartDesk never creates one silently.
 _Avoid_: Draft ticket, pending ticket

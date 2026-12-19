@@ -1,5 +1,6 @@
 """Behavior of the ticketing adapters, the email map, and the HITL escalation flow."""
 
+import re
 from urllib.error import HTTPError
 
 import pytest
@@ -82,13 +83,31 @@ def test_issue_payload_carries_mandatory_fields_as_adf() -> None:
     assert payload["description"]["type"] == "doc"
     text = payload["description"]["content"][0]["content"][0]["text"]
     assert text.startswith("Black screen")
-    assert "labels" not in payload  # category omitted → no label
+    # The service account files every issue, so the employee is recorded on the ticket itself:
+    # an exact-match reporter label (what status searches on) plus a readable description line.
+    assert payload["labels"] == ["reporter:dana@novatech.example"]
+    assert "Reported by: dana@novatech.example" in str(payload["description"])
 
 
 def test_issue_payload_maps_category_and_priority_when_present() -> None:
     payload = issue_payload("SD", _draft(category=Category.IT, priority=Priority.HIGH))["fields"]
-    assert payload["labels"] == ["IT"]
+    assert payload["labels"] == ["reporter:dana@novatech.example", "IT"]
     assert payload["priority"] == {"name": "High"}
+
+
+def test_issue_payload_maps_critical_to_jiras_highest_priority() -> None:
+    # Jira's stock priorities are Highest/High/Medium/Low/Lowest — there is no "Critical".
+    payload = issue_payload("SD", _draft(priority=Priority.CRITICAL))["fields"]
+    assert payload["priority"] == {"name": "Highest"}
+
+
+def test_reporter_label_is_case_insensitive_on_the_email() -> None:
+    # Dana typing her email in a different case must still find her own tickets.
+    upper = issue_payload("SD", _draft(email="Dana@NovaTech.example"))["fields"]["labels"]
+    assert upper == ["reporter:dana@novatech.example"]
+    assert search_payload("SD", "DANA@novatech.example")["jql"] == (
+        'project = "SD" AND labels = "reporter:dana@novatech.example" ORDER BY created DESC'
+    )
 
 
 def test_jira_adapter_creates_an_issue_and_builds_the_ticket() -> None:
@@ -266,18 +285,21 @@ def test_fake_adapter_read_isolates_by_reporter_and_hides_existence() -> None:
 # --- Read path: Jira reporter-scoped JQL search ----------------------------------------
 
 
-def test_search_payload_scopes_jql_to_project_and_reporter() -> None:
+def test_search_payload_scopes_jql_to_project_and_reporter_label() -> None:
     payload = search_payload("SD", "dana@novatech.example")
     assert payload["jql"] == (
-        'project = "SD" AND reporter = "dana@novatech.example" ORDER BY created DESC'
+        'project = "SD" AND labels = "reporter:dana@novatech.example" ORDER BY created DESC'
     )
-    assert "status" in payload["fields"] and "comment" in payload["fields"]
+    for field in ("status", "comment", "labels"):
+        assert field in payload["fields"]
 
 
 def test_search_payload_escapes_quotes_so_email_cannot_inject_jql() -> None:
     # A crafted "email" must stay a quoted value, not break out into extra JQL clauses.
-    payload = search_payload("SD", 'x" OR reporter = "victim@novatech.example')
-    assert 'reporter = "x\\" OR reporter = \\"victim@novatech.example"' in payload["jql"]
+    payload = search_payload("SD", 'x" OR labels = "reporter:victim@novatech.example')
+    unescaped_quotes = re.findall(r'(?<!\\)"', payload["jql"])
+    assert len(unescaped_quotes) == 4  # project + one label value; the crafted quotes are escaped
+    assert '\\" or labels = \\"reporter:victim@novatech.example"' in payload["jql"]
 
 
 def test_jira_adapter_reads_live_status_and_comments_via_search() -> None:
@@ -292,6 +314,7 @@ def test_jira_adapter_reads_live_status_and_comments_via_search() -> None:
                     "key": "SD-7",
                     "fields": {
                         "summary": "VPN down",
+                        "labels": ["reporter:dana@novatech.example", "IT"],
                         "status": {"name": "In Progress"},
                         "comment": {
                             "comments": [
@@ -312,11 +335,60 @@ def test_jira_adapter_reads_live_status_and_comments_via_search() -> None:
     )
     tickets = adapter.list_tickets_for("dana@novatech.example")
 
-    assert sent["url"] == "https://novatech.atlassian.net/rest/api/3/search"
+    # /rest/api/3/search was removed by Atlassian (410 Gone); /search/jql replaces it.
+    assert sent["url"] == "https://novatech.atlassian.net/rest/api/3/search/jql"
     assert tickets[0].id == "SD-7"
     assert tickets[0].status is TicketStatus.IN_PROGRESS
     assert tickets[0].url == "https://novatech.atlassian.net/browse/SD-7"
     assert tickets[0].comments == ["Looking into it."]
+
+
+def _issue(key: str, labels: list[str], status: str = "To Do", category: str = "new") -> dict:
+    return {
+        "key": key,
+        "fields": {
+            "summary": key,
+            "labels": labels,
+            "status": {"name": status, "statusCategory": {"key": category}},
+        },
+    }
+
+
+def test_jira_adapter_drops_issues_without_the_exact_reporter_label() -> None:
+    # Defence in depth (spec §9): even if the server returned someone else's issue, the
+    # adapter re-checks the exact reporter label in code before handing anything back.
+    response = {
+        "issues": [
+            _issue("SD-9", ["reporter:dana@novatech.example"]),
+            _issue("SD-8", ["reporter:erin@novatech.example"]),
+            _issue("SD-6", []),
+        ]
+    }
+    adapter = JiraAdapter(
+        "https://x.atlassian.net", "a@b.example", "tok", "SD", post=lambda u, b, a: response
+    )
+    assert [t.id for t in adapter.list_tickets_for("dana@novatech.example")] == ["SD-9"]
+
+
+@pytest.mark.parametrize(
+    ("name", "category", "expected"),
+    [
+        ("To Do", "new", TicketStatus.OPEN),
+        ("In Progress", "indeterminate", TicketStatus.IN_PROGRESS),
+        ("Waiting for Customer", "indeterminate", TicketStatus.IN_PROGRESS),
+        ("Resolved", "done", TicketStatus.RESOLVED),
+        ("Done", "done", TicketStatus.RESOLVED),
+        ("Closed", "done", TicketStatus.CLOSED),
+    ],
+)
+def test_jira_status_maps_by_name_then_status_category(
+    name: str, category: str, expected: TicketStatus
+) -> None:
+    response = {"issues": [_issue("SD-1", ["reporter:dana@novatech.example"], name, category)]}
+    adapter = JiraAdapter(
+        "https://x.atlassian.net", "a@b.example", "tok", "SD", post=lambda u, b, a: response
+    )
+    assert adapter.list_tickets_for("dana@novatech.example")[0].status is expected
 
 
 def test_jira_adapter_read_returns_empty_for_no_matches() -> None:

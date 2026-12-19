@@ -24,8 +24,8 @@ port, return the id/link, and persist `email → ticket`. The HITL orchestration
 
 The **read path** (T8): `list_tickets_for(email)` — the sole read capability — filtered by
 exact reporter email in code (spec §9), with no enumeration surface. The fake filters its
-recorded tickets; the Jira adapter runs a reporter-scoped JQL search for live status +
-comments. The agent-side rendering lives in [`agent/status.py`](../agent/status.md).
+recorded tickets; the Jira adapter searches for the Employee's `reporter:<email>` label
+(the Service Account files every ticket, see ADR-0001) for live status and comments. The agent-side rendering lives in [`agent/status.py`](../agent/status.md).
 
 ## How it's verified
 

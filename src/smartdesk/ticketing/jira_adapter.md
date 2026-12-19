@@ -3,15 +3,19 @@
 ## Responsibility
 
 Production `TicketingPort`: create a Jira Cloud issue via `POST /rest/api/3/issue`
-(spec §2, §7.2) and read a reporter's tickets via `POST /rest/api/3/search` (spec §7.3).
+(spec §2, §7.2) and read an Employee's tickets via `POST /rest/api/3/search/jql`
+(spec §7.3). The configured login is a **Service Account**. The Employee is recorded on each
+issue as a `reporter:<email>` label, because Jira's own reporter is always the Service Account
+([ADR-0001](../../../docs/adr/0001-jira-service-account-reporter-label.md)).
 
 ## Public interface (the seam)
 
 - `JiraAdapter(base_url, email, api_token, project_key, *, post=None)` —
   `create_ticket(draft) -> Ticket` and `list_tickets_for(email) -> list[Ticket]`.
 - `issue_payload(project_key, draft) -> Json` — pure function building the create body.
-- `search_payload(project_key, email) -> Json` — pure function building the reporter-scoped
+- `search_payload(project_key, email) -> Json` — pure function building the label-scoped
   JQL search body.
+- `reporter_label(email) -> str` — the exact-match label, `reporter:<lower-cased email>`.
 
 ## Why it's shaped this way
 
@@ -20,11 +24,14 @@ Production `TicketingPort`: create a Jira Cloud issue via `POST /rest/api/3/issu
 - **The HTTP send is injected** (`post`, stdlib `urllib` by default), so a test drives the
   adapter end to end against a stub transport and asserts on url/auth/body.
 - REST v3 wants the description as an **Atlassian Document Format** node, not a string —
-  `_adf()` wraps it. `category` → a label; `priority` (when set) → the Jira priority name.
-- **The read is scoped in the JQL itself** — `reporter = "<email>"` with the email quoted
-  and its quotes escaped, so a crafted address can't break out into extra clauses (spec §9).
-  The server can only ever return that reporter's issues; `_status_from_name` maps the live
-  status and `_adf_text` flattens comment bodies.
+  `_adf()` wraps it, with a "Reported by: <email>" line after the description. Labels are
+  the reporter label plus `category` when set. `priority` maps to the Jira priority name
+  (`Critical` → `Highest`, since Jira has no Critical).
+- **The read is scoped in the JQL itself**: `labels = "reporter:<email>"`, quoted and
+  escaped, so a crafted address can't break out into extra clauses (spec §9). As a second
+  check, every returned issue is re-checked for the exact label in code before it is
+  returned. `_status_from_jira` maps the status by exact name, falling back to Jira's
+  status category (new / indeterminate / done). `_adf_text` flattens comment bodies.
 - **Every call is resilient** (spec §10). The HTTP send has a 10s timeout, and each
   operation runs under [`call_jira`](../resilience.md): transient failures (timeout, dropped
   connection, 429, 5xx) are retried with backoff, and an exhausted or malformed-response
@@ -42,5 +49,7 @@ mine = adapter.list_tickets_for(my_email)   # -> [Ticket(...), ...] newest first
 ## How it's verified
 
 [`tests/test_ticketing.py`](../../../tests/test_ticketing.py) — create payload shape (ADF,
-mandatory fields, optional category/priority) and create via an injected transport; search
-payload scoping + quote-escaping, and a read that maps live status and comments.
+mandatory fields, reporter label, optional category/priority, Critical → Highest) and create
+via an injected transport; search payload scoping, case-insensitivity and quote-escaping; a
+read that maps live status (by name, then status category) and comments; and the in-code
+drop of any issue that lacks the exact reporter label.
