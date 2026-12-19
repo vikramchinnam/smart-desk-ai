@@ -407,3 +407,55 @@ def test_a_new_question_after_viewing_a_ticket_is_not_a_reply() -> None:
     answer = convo.send("how do I set up the VPN?")
     assert "VPN client" in answer.text
     assert retriever.calls == 1
+
+
+# --- What counts as a "yes" ---------------------------------------------------------------
+
+
+def test_an_escalation_starting_with_please_describes_its_own_issue() -> None:
+    # Regression: "please …" was read as a "yes", so the draft reused the previous question.
+    convo, _, port, _ = _conversation(Intent.ANSWER, Intent.ESCALATE)
+    convo.send("how do I set up the VPN?")
+    draft = convo.send("please raise a ticket, my laptop won't boot. I'm dana@novatech.example")
+    assert "laptop" in draft.text.lower()
+    assert "vpn" not in draft.text.lower()
+
+
+def test_a_bare_agreement_after_an_answer_still_escalates_that_question() -> None:
+    convo, _, _, _ = _conversation(Intent.ANSWER, Intent.ESCALATE)
+    convo.send("I'm dana@novatech.example. how do I set up the VPN?")
+    draft = convo.send("yes, raise a ticket please")
+    assert "vpn" in draft.text.lower()
+
+
+def test_a_request_starting_with_please_does_not_confirm_a_pending_draft() -> None:
+    # HITL: only an explicit yes creates the ticket, not any message that starts politely.
+    convo, _, port, _ = _conversation(Intent.ESCALATE)
+    convo.send("raise a ticket, my monitor flickers. I'm lee@novatech.example")
+    reply = convo.send("please change the summary to mention it's the left monitor")
+    assert port.created == {}
+    assert "yes or no" in reply.text.lower()
+
+
+def test_common_agreements_confirm_a_pending_draft() -> None:
+    for agreement in ["yes", "Yes please!", "ok, go ahead", "sure, create it", "yep, do it"]:
+        convo, _, port, _ = _conversation(Intent.ESCALATE)
+        convo.send("raise a ticket, my monitor flickers. I'm lee@novatech.example")
+        convo.send(agreement)
+        assert port.created, agreement
+
+
+def test_an_email_at_the_end_of_a_sentence_drops_the_full_stop() -> None:
+    # Regression: the trailing "." was captured and the TicketDraft rejected the email.
+    convo, _, _, _ = _conversation(Intent.ESCALATE)
+    draft = convo.send("raise a ticket, my badge is broken. I'm sam@novatech.example.")
+    assert convo.email == "sam@novatech.example"
+    assert "create this ticket" in draft.text.lower()
+
+
+def test_no_with_a_comma_declines_a_pending_draft() -> None:
+    convo, _, port, _ = _conversation(Intent.ESCALATE)
+    convo.send("raise a ticket, my monitor flickers. I'm lee@novatech.example")
+    reply = convo.send("no, thanks")
+    assert "won't create" in reply.text.lower()
+    assert port.created == {}
