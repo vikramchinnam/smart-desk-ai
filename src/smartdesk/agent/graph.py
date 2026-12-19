@@ -30,6 +30,8 @@ _ROUTES: dict[Hashable, str] = {
     "confirm": "confirm",
     "select": "select",
     "decline_offer": "decline_offer",
+    "reply": "reply",
+    "confirm_reply": "confirm_reply",
 }
 
 
@@ -49,6 +51,8 @@ def build_graph(deps: AgentDeps) -> CompiledStateGraph[ConversationState]:
     builder.add_node("status", nodes.status)
     builder.add_node("select", nodes.select)
     builder.add_node("decline_offer", nodes.decline_offer)
+    builder.add_node("reply", nodes.reply)
+    builder.add_node("confirm_reply", nodes.confirm_reply)
     builder.add_node("smalltalk", nodes.smalltalk)
     builder.add_node("out_of_scope", nodes.out_of_scope)
 

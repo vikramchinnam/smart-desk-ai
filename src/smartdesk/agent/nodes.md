@@ -12,12 +12,13 @@ orchestration, not new business logic.
   `user_message`, `email`, `pending`, `history`, `last_question`, `draft_issue`, and the
   outputs `reply` / `citations` (plus internal `next_node` routing scratch).
 - `Pending` = `Confirmation(draft)` | `Selection(tickets)` | `AwaitingEmail(flow)` |
-  `TicketOffer(question)`: the cross-turn context a follow-up turn is interpreted against.
+  `TicketOffer(question)` | `ReplyConfirmation(ticket_id, text)`: the cross-turn context a
+  follow-up turn is interpreted against.
 - `AgentDeps` — the injected dependencies: `retriever`, `answerer`, `port`, `email_map`,
   `classifier`.
 - `AgentNodes(deps)` — the nodes bound to one dependency set: `ingest` (+ the `route`
   selector), `answer`, `escalate`, `confirm`, `status`, `select`, `decline_offer`,
-  `smalltalk`, `out_of_scope`.
+  `reply`, `confirm_reply`, `smalltalk`, `out_of_scope`.
 
 ## Why it's shaped this way
 
@@ -47,6 +48,14 @@ A refusal from `answer` ends by offering a ticket, so it sets `TicketOffer(quest
 next turn, a yes or a short email reply escalates the refused question (still through the
 `Confirmation` step), a no goes to `decline_offer`, and anything else clears the offer and
 is classified as a fresh turn.
+
+**Replying to the support team.** When `status` shows exactly one ticket (or `select` opens
+one), that ticket is `ticket_in_view`. A following message the classifier labels `reply`
+(it sees the ticket and its updates in the history) becomes a draft reply on that ticket.
+An explicit "reply to SD-6: …" skips the classifier and works at any time. `reply` checks
+the ticket is one of the employee's own through the same reporter-scoped read as status,
+then sets `ReplyConfirmation`. `confirm_reply` posts it via `port.add_comment` only on an
+explicit yes, the same human-in-the-loop rule as ticket creation.
 
 ## How it's verified
 

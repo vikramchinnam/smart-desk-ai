@@ -40,7 +40,13 @@ def render_ticket_detail(ticket: Ticket) -> str:
     if ticket.comments:
         lines.append("  Latest updates:")
         lines.extend(f"    - {comment}" for comment in ticket.comments)
+        lines.append("")
+        lines.append(REPLY_HINT)
     return "\n".join(lines)
+
+
+# Shown under a ticket's updates, so the employee knows they can answer support right here.
+REPLY_HINT = "To reply to the support team on this ticket, just type your answer here."
 
 
 def render_status(email: str, tickets: list[Ticket]) -> str:

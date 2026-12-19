@@ -66,7 +66,14 @@ class TicketOffer(BaseModel):
     question: str
 
 
-Pending = Confirmation | Selection | AwaitingEmail | TicketOffer
+class ReplyConfirmation(BaseModel):
+    """Pending HITL decision: the employee's reply to the support team, awaiting yes/no."""
+
+    ticket_id: str
+    text: str
+
+
+Pending = Confirmation | Selection | AwaitingEmail | TicketOffer | ReplyConfirmation
 
 
 class ConversationState(TypedDict, total=False):
@@ -82,6 +89,7 @@ class ConversationState(TypedDict, total=False):
     history: list[tuple[str, str]]
     last_question: str | None
     draft_issue: str | None
+    ticket_in_view: str | None
     next_node: str
     reply: str
     citations: list[Citation]
@@ -99,6 +107,11 @@ class AgentDeps:
 
 
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+# "reply to SD-6: it's a Dell" (also "reply SD-6 - ..."): an explicit reply to one ticket.
+_REPLY_TO_RE = re.compile(
+    r"^\s*reply(?:\s+to)?\s+([A-Za-z][A-Za-z0-9]*-\d+)\s*[:,-]?\s*(.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
 _YES = {"yes", "y", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "create", "go", "please"}
 _NO = {"no", "n", "nope", "nah", "cancel", "stop", "don't", "dont", "nevermind"}
 
@@ -161,6 +174,11 @@ def _parse_choice(message: str, tickets: list[Ticket]) -> Ticket | None:
     return None
 
 
+def _not_your_ticket(ticket_id: str) -> str:
+    """Refusal for a ticket that is missing or someone else's, without saying which."""
+    return f"I couldn't find {ticket_id} among your tickets, so I can't reply to it."
+
+
 class AgentNodes:
     """The graph's nodes, bound to one set of injected dependencies.
 
@@ -186,6 +204,8 @@ class AgentNodes:
         pending = state.get("pending")
         if isinstance(pending, Confirmation):
             out["next_node"] = "confirm"
+        elif isinstance(pending, ReplyConfirmation):
+            out["next_node"] = "confirm_reply"
         elif isinstance(pending, Selection):
             out["next_node"] = "select"
         elif isinstance(pending, AwaitingEmail):
@@ -201,6 +221,9 @@ class AgentNodes:
         else:
             # Any other reply (including ignoring an offer) is a fresh turn.
             out["pending"] = None
+            if _REPLY_TO_RE.match(message):
+                out["next_node"] = "reply"  # explicit, so no need to ask the classifier
+                return out
             intent = self._deps.classifier.classify(message, state.get("history", []))
             out["next_node"] = intent.value
             if intent == Intent.ANSWER:
@@ -293,7 +316,14 @@ class AgentNodes:
             }
         tickets = lookup_tickets(email, self._deps.port)
         pending: Pending | None = Selection(tickets=tickets) if len(tickets) > 1 else None
-        return {"pending": pending, "reply": render_status(email, tickets), "citations": []}
+        # A single ticket is now "in view": a following reply to support goes on it.
+        in_view = tickets[0].id if len(tickets) == 1 else None
+        return {
+            "pending": pending,
+            "ticket_in_view": in_view,
+            "reply": render_status(email, tickets),
+            "citations": [],
+        }
 
     def select(self, state: ConversationState) -> ConversationState:
         """Open the ticket the employee picked from a multi-ticket list."""
@@ -305,7 +335,62 @@ class AgentNodes:
                 "reply": "Please reply with the number of the ticket you'd like to see "
                 f"(1–{len(pending.tickets)}).",
             }
-        return {"pending": None, "reply": "Here's that ticket:\n" + render_ticket_detail(chosen)}
+        return {
+            "pending": None,
+            "ticket_in_view": chosen.id,
+            "reply": "Here's that ticket:\n" + render_ticket_detail(chosen),
+        }
+
+    # -- replying to the support team on a ticket -------------------------------------------
+
+    def reply(self, state: ConversationState) -> ConversationState:
+        """Draft the employee's reply to one of their tickets and ask for confirmation.
+
+        The ticket is the one named explicitly ("reply to SD-6: ..."), else the one just
+        shown. It must be one of the employee's own tickets, checked through the same
+        reporter-scoped read as status (spec §9).
+        """
+        message = state["user_message"]
+        explicit = _REPLY_TO_RE.match(message)
+        if explicit:
+            ticket_id: str | None = explicit.group(1).upper()
+            text = explicit.group(2).strip()
+        else:
+            ticket_id, text = state.get("ticket_in_view"), message.strip()
+        email = state.get("email")
+        if not email or not ticket_id or not text:
+            return {
+                "pending": None,
+                "reply": "Which ticket would you like to reply to? Ask me for your ticket "
+                'status first, or say "reply to SD-6: your message".',
+                "citations": [],
+            }
+        if ticket_id not in {t.id for t in lookup_tickets(email, self._deps.port)}:
+            return {"pending": None, "reply": _not_your_ticket(ticket_id), "citations": []}
+        return {
+            "pending": ReplyConfirmation(ticket_id=ticket_id, text=text),
+            "reply": f'I\'ll add this reply to {ticket_id}:\n  "{text}"\n\n'
+            "Send it to the support team? (yes/no)",
+            "citations": [],
+        }
+
+    def confirm_reply(self, state: ConversationState) -> ConversationState:
+        """Post the drafted reply only on an explicit yes (HITL, like ticket creation)."""
+        pending = state.get("pending")
+        assert isinstance(pending, ReplyConfirmation)
+        message = state["user_message"]
+        email = state.get("email")
+        if _is_yes(message) and email:
+            if not self._deps.port.add_comment(email, pending.ticket_id, pending.text):
+                return {"pending": None, "reply": _not_your_ticket(pending.ticket_id)}
+            return {
+                "pending": None,
+                "reply": f"Sent — I've added your reply to {pending.ticket_id}. The support "
+                "team will see it on the ticket.",
+            }
+        if _is_no(message):
+            return {"pending": None, "reply": "No problem — I won't send that reply."}
+        return {"reply": "Just to confirm: shall I send that reply? Please reply yes or no."}
 
     # -- graceful non-business replies (deterministic, never model output) ------------------
 

@@ -7,8 +7,9 @@ LangGraph router can dispatch it.
 
 ## Public interface (the seam)
 
-- `Intent` — the closed set of flows: `ANSWER`, `ESCALATE`, `STATUS`, `SMALLTALK`,
-  `OUT_OF_SCOPE`.
+- `Intent` — the closed set of flows: `ANSWER`, `ESCALATE`, `STATUS`, `REPLY`, `SMALLTALK`,
+  `OUT_OF_SCOPE`. `REPLY` is an answer or follow-up to a ticket SmartDesk just showed, such
+  as answering the support team's question; it is posted as a comment.
 - `IntentClassifier` (Protocol) — `classify(message, history) -> Intent`. The routing seam.
 - `OpenAIIntentClassifier` — production classifier: one constrained chat call
   (`temperature=0`, a handful of tokens) returning a single label, mapped back to an
