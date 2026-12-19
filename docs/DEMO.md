@@ -576,3 +576,116 @@ flowchart LR
 
 **Proves:** the app runs from one command with no local Python setup. The index is built on
 first start and kept across restarts, and the UI only talks to the backend over HTTP.
+
+---
+
+## Ticket Reply: answer the support team from the chat  ✅ _run locally (fake ticketing)_
+
+**Delivered (#39, #42/#43):** an Employee can reply to the support team on one of their own
+tickets, either the ticket just shown by status or one named explicitly ("reply to SD-1: …").
+Like ticket creation, the reply is a draft that's posted only after an explicit yes (HITL).
+The ticket is checked through the same reporter-scoped read as status, so an Employee can't
+reply to someone else's ticket. A "yes" must be an actual agreement: "yes", "ok, go ahead" and
+"no problem, go ahead" agree, but "please change it to …" says something new, so it never
+confirms.
+
+**Run it:**
+
+```bash
+uv run smartdesk chat
+# you> raise a ticket, my second monitor flickers. I'm dana@novatech.example
+# you> yes                                   -> Done — I've created ticket SD-1 (…/browse/SD-1).
+# you> what's the status of my tickets?      -> SD-1 — Open: … (now the ticket in view)
+# you> reply to SD-1: it's a Dell U2720, the flicker started after the dock update
+#      -> I'll add this reply to SD-1: "it's a Dell U2720, …"  Send it to the support team? (yes/no)
+# you> no problem, go ahead                  -> Sent — I've added your reply to SD-1.
+```
+
+Observed exactly as above with `TICKETING_BACKEND=fake`. Replying to a ticket that isn't
+yours gets "I couldn't find SD-9 among your tickets, so I can't reply to it." This doesn't
+reveal whether the ticket exists.
+
+**Architecture slice:** the reply spoke and its confirmation, behind the same port.
+
+```mermaid
+flowchart LR
+    ING["ingest<br/>'reply to SD-n' or ticket in view"]:::on --> REPLY["reply<br/>draft + ownership check"]:::on
+    REPLY -->|pending ReplyConfirmation| CR["confirm_reply<br/>explicit yes only"]:::on
+    REPLY --> LIST["port.list_tickets_for(email)"]:::on
+    CR --> COMMENT["port.add_comment(email, id, text)"]:::on
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** a write path past creation still keeps HITL and authorization in code (§7.2, §9).
+
+---
+
+## Console UI: live trace + audit log  ✅ _run locally, checked in headless Chrome_
+
+**Delivered (#41/#44):** the Streamlit page is laid out as a console. A header shows the
+current flow (e.g. "3:53 PM · Escalation") and the session's email with an initials avatar.
+The chat is on the left. On the right, a **Live trace** shows each step of the last turn: the
+route, then every backend call. Below it, a dark **Audit log** lists every backend call this
+session, with timestamps. The data is real: `traced_deps` wraps the classifier, Knowledge Base,
+answer model and ticketing port, and `/chat` now also returns `route` and `trace`.
+
+**Run it:**
+
+```bash
+uv run smartdesk serve                                   # backend on :8000
+uv run streamlit run src/smartdesk/ui/streamlit_app.py   # console on :8501
+# 1. "how do I set up the VPN?"
+#    trace: Intent classifier → SmartDesk router → Knowledge base (5 passages · top 0.52)
+#           → Answer model → Reply (Grounded answer · 1 source)
+# 2. "please raise a ticket, my laptop won't boot. I'm dana.lee@novatech.example"
+#    header switches from Guest to DL · dana.lee@novatech.example; pill: Escalation
+# 3. "yes"
+#    trace: SmartDesk router (Follow-up to the ticket draft) → Ticketing (Created SD-1,
+#           as dana.lee@…) → Reply
+#    audit: 15:53:53  tickets  create  SD-1  on_behalf=dana.lee@novatech.example
+
+curl -s -X POST localhost:8000/chat -H 'Content-Type: application/json' \
+     -d '{"message":"how do I set up the VPN?"}'
+# -> {…, "route": "answer", "trace": [
+#      {"component": "assistant_model", "action": "classify", "detail": "intent=answer", …},
+#      {"component": "router", "action": "route", "detail": "answer", …},
+#      {"component": "knowledge_base", "action": "search", "detail": "hits=5  top=0.52", …},
+#      {"component": "assistant_model", "action": "generate", "detail": "passages=2", …}]}
+```
+
+Observed with the real model and Knowledge Base, `TICKETING_BACKEND=fake`. Trace details hold
+counts, ids and the on-behalf email, never message text. Under a simulated outage the failed
+call shows as a red step and the audit row is marked `create!`.
+
+**Architecture slice:** where the trace is recorded. No node changed.
+
+```mermaid
+flowchart LR
+    CONV["Conversation<br/>TraceRecorder per turn"]:::on --> GRAPH["LangGraph<br/>route edge records route"]:::on
+    GRAPH --> DEPS["traced_deps<br/>classifier · retriever · answerer · port"]:::on
+    DEPS --> BACK["OpenAI · Chroma · Jira/fake"]:::on
+    CONV -->|Reply.route + trace| API["/chat"]:::on --> UI["Streamlit console<br/>header · chat · trace · audit"]:::on
+    classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
+    classDef off fill:#eee,stroke:#bbb,color:#888;
+```
+
+**Proves:** what the Agent did each turn is visible, and every ticketing call shows the
+identity it ran as, the authorization boundary of §9.
+
+---
+
+## Demo video run order (#36)
+
+One take in the console UI (`TICKETING_BACKEND=fake`), about 4 minutes:
+
+1. **Setup:** `uv run smartdesk check` → OK; start `serve` and the Streamlit console.
+2. **KB answer:** "how do I set up the VPN?" → cited answer; walk the live trace.
+3. **Refusal:** "what's the office parking policy?" → no fabrication, ticket offered; the trace
+   shows the Knowledge Base miss.
+4. **Escalation (HITL):** "yes, my email is dana@novatech.example" → draft; "yes" → SD-1 with
+   link; point at `create … on_behalf=` in the audit log.
+5. **Status:** "what's the status of my tickets?" → only Dana's tickets.
+6. **Ticket Reply:** "reply to SD-1: it's a Dell U2720" → "ok, go ahead" → sent.
+7. **Robustness:** a greeting and an off-topic question get canned replies; optionally stop the
+   network to show a polite degraded reply and a red trace step.
