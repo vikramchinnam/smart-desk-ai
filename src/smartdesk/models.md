@@ -15,7 +15,8 @@ Models:
 
 - `ChunkMetadata` — front-matter that rides on every indexed chunk; makes answers citable.
 - `Citation` — a reference a Grounded Answer draws on (`doc_id, title, section`).
-- `RetrievedChunk` — a chunk returned by the retriever, with `score` and `rank`.
+- `RetrievedChunk` — a chunk returned by the retriever, with `score` and `rank`; the hybrid
+  also sets `dense_rank` / `sparse_rank` (its rank under each retriever alone).
 - `Employee` — a member of the organisation, identified by a validated email.
 - `TicketDraft` — a proposed Support Ticket; `email`, `summary`, `description` mandatory —
   construction fails if any is missing (this *is* the "mandatory fields collected"

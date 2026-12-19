@@ -44,6 +44,8 @@ class Retriever(Protocol):
 class HybridRetriever:
     """Fuse a dense and a sparse retriever by RRF, reporting the dense cosine as score."""
 
+    mode = "hybrid"
+
     def __init__(
         self,
         dense: Retriever,
@@ -71,10 +73,20 @@ class HybridRetriever:
                 fused[key] = fused.get(key, 0.0) + 1.0 / (self._rrf_c + chunk.rank)
                 chunks.setdefault(key, chunk)
         dense_score = {_key(chunk): chunk.score for chunk in dense_hits}
+        # Each chunk's rank under either retriever alone: provenance for the live trace.
+        dense_rank = {_key(chunk): chunk.rank for chunk in dense_hits}
+        sparse_rank = {_key(chunk): chunk.rank for chunk in sparse_hits}
 
         ranked = sorted(fused, key=lambda key: fused[key], reverse=True)
         return [
-            chunks[key].model_copy(update={"score": dense_score.get(key, 0.0), "rank": rank})
+            chunks[key].model_copy(
+                update={
+                    "score": dense_score.get(key, 0.0),
+                    "rank": rank,
+                    "dense_rank": dense_rank.get(key),
+                    "sparse_rank": sparse_rank.get(key),
+                }
+            )
             for rank, key in enumerate(ranked[:k], start=1)
         ]
 

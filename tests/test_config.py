@@ -64,3 +64,25 @@ def test_jira_backend_still_fails_fast_when_jira_missing(monkeypatch: pytest.Mon
     with pytest.raises(ConfigError) as exc:
         get_settings(env_file=None)
     assert "JIRA_BASE_URL" in str(exc.value)
+
+
+def test_retriever_defaults_to_hybrid_and_can_be_set_to_dense(
+    monkeypatch: pytest.MonkeyPatch, required_env: dict[str, str]
+) -> None:
+    for key, value in required_env.items():
+        monkeypatch.setenv(key, value)
+    assert get_settings(env_file=None).retriever == "hybrid"
+
+    monkeypatch.setenv("RETRIEVER", "dense")
+    assert get_settings(env_file=None).retriever == "dense"
+
+
+def test_bm25_only_is_rejected_for_the_live_app(
+    monkeypatch: pytest.MonkeyPatch, required_env: dict[str, str]
+) -> None:
+    # BM25 scores aren't on the 0-1 scale the answer/refuse cut-off needs (eval only).
+    for key, value in required_env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("RETRIEVER", "sparse")
+    with pytest.raises(ConfigError, match="RETRIEVER"):
+        get_settings(env_file=None)

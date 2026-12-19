@@ -276,3 +276,35 @@ def test_trace_steps_show_a_refused_ticket_reply_as_refused() -> None:
         [_event("ticketing", "comment", "SD-1 refused  on_behalf=a@x.example")], []
     )
     assert steps[0].detail == "Reply to SD-1 refused, as a@x.example"
+
+
+def test_trace_steps_show_bm25_as_its_own_step_in_hybrid_mode() -> None:
+    detail = (
+        "hits=3  top=0.56  mode=hybrid  bm25_up=1  bm25_down=1"
+        "  lift=it-vpn-setup:3>1  drop=it-password-reset:1>3"
+    )
+    steps = streamlit_app.trace_steps([_event("knowledge_base", "search", detail)], [])
+    assert [s.name for s in steps[:2]] == ["Knowledge base (dense)", "BM25 keyword match"]
+    assert steps[0].detail == "3 passage(s) · top score 0.56"
+    assert steps[1].detail == "Raised it-vpn-setup 3→1 · lowered it-password-reset 1→3"
+
+
+def test_trace_steps_say_when_bm25_kept_the_dense_order() -> None:
+    detail = "hits=2  top=0.50  mode=hybrid  bm25_up=0  bm25_down=0"
+    steps = streamlit_app.trace_steps([_event("knowledge_base", "search", detail)], [])
+    assert steps[1].detail == "Kept the dense order"
+
+
+def test_trace_steps_label_a_dense_only_search() -> None:
+    steps = streamlit_app.trace_steps(
+        [_event("knowledge_base", "search", "hits=1  top=0.50  mode=dense")], []
+    )
+    assert steps[0].name == "Knowledge base (dense only)"
+    assert steps[0].detail == "1 passage(s) · top score 0.50 · BM25 off"
+    assert steps[1].name == "Reply"
+
+
+def test_trace_steps_count_bm25_moves_when_several_results_moved() -> None:
+    detail = "hits=5  top=0.56  mode=hybrid  bm25_up=3  bm25_down=0  lift=hr-conduct:13>5"
+    steps = streamlit_app.trace_steps([_event("knowledge_base", "search", detail)], [])
+    assert steps[1].detail == "Raised 3 (most: hr-conduct 13→5)"

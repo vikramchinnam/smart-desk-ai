@@ -13,7 +13,10 @@ Records what the agent did on one turn — the route it chose and every backend 
 - `TraceRecorder(clock=datetime.now)` — collects a turn's events; `drain()` returns and
   resets them.
 - `traced_deps(deps, recorder) -> AgentDeps` — the same dependencies, each wrapped in a proxy
-  that records the call's outcome and delegates unchanged.
+  that records the call's outcome and delegates unchanged. A knowledge-base search records
+  the retriever's `mode`; in hybrid mode it also records what BM25 changed versus dense
+  alone: `bm25_up` / `bm25_down` counts and the biggest move each way as
+  `lift=doc:dense_rank>rank` / `drop=…`.
 
 ## Why it's shaped this way
 

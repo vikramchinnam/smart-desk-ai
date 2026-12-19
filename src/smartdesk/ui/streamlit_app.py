@@ -156,9 +156,15 @@ def _describe(event: TraceEvent) -> TraceStep:
         name, routing = "Answer model", False
         detail = f"Writes from {_detail_value(d, 'passages')} passage(s), cites sources"
     elif event.component == "knowledge_base":
-        name, routing = "Knowledge base", False
+        mode = _detail_value(d, "mode")
+        name = {"hybrid": "Knowledge base (dense)", "dense": "Knowledge base (dense only)"}.get(
+            mode or "", "Knowledge base"
+        )
+        routing = False
         hits, top = _detail_value(d, "hits"), _detail_value(d, "top")
         detail = f"{hits} passage(s) · top score {top}" if top else "No matching passages"
+        if mode == "dense":
+            detail += " · BM25 off"
     else:
         name, routing = "Ticketing", False
         words = d.split()
@@ -176,9 +182,51 @@ def _describe(event: TraceEvent) -> TraceStep:
     return TraceStep(name, detail, ok=event.ok, routing=routing)
 
 
+def _bm25_move(move: str, verb: str) -> str:
+    """``doc:3>1`` -> "Raised doc 3→1"; a doc dense didn't rank at all reads "Added doc at #1"."""
+    doc, _, ranks = move.rpartition(":")
+    before, _, after = ranks.partition(">")
+    if before == "-":
+        return f"added {doc} at #{after}" if not verb else f"Added {doc} at #{after}"
+    return f"{verb} {doc} {before}→{after}".strip()
+
+
+def _bm25_step(event: TraceEvent) -> TraceStep | None:
+    """The BM25 box that follows a hybrid search: what fusing in keyword matching changed."""
+    d = event.detail
+    if event.component != "knowledge_base" or not event.ok or _detail_value(d, "mode") != "hybrid":
+        return None
+    moves = []
+    lift, drop = _detail_value(d, "lift"), _detail_value(d, "drop")
+    up, down = _detail_value(d, "bm25_up") or "0", _detail_value(d, "bm25_down") or "0"
+    if lift:
+        moves.append(
+            _bm25_move(lift, "Raised")
+            if up == "1"
+            else f"Raised {up} (most: {_bm25_move(lift, '')})"
+        )
+    if drop:
+        verb = "lowered" if lift else "Lowered"
+        moves.append(
+            _bm25_move(drop, verb)
+            if down == "1"
+            else f"{verb} {down} (most: {_bm25_move(drop, '')})"
+        )
+    return TraceStep("BM25 keyword match", " · ".join(moves) or "Kept the dense order")
+
+
 def trace_steps(trace: list[TraceEvent], citations: list[Citation]) -> list[TraceStep]:
-    """The live-trace boxes for one turn: each recorded step, then the reply it produced."""
-    steps = [_describe(event) for event in trace]
+    """The live-trace boxes for one turn: each recorded step, then the reply it produced.
+
+    A hybrid knowledge-base search shows as two boxes: the dense search, then what BM25
+    changed in the order.
+    """
+    steps: list[TraceStep] = []
+    for event in trace:
+        steps.append(_describe(event))
+        bm25 = _bm25_step(event)
+        if bm25 is not None:
+            steps.append(bm25)
     if not steps:
         return steps
     if not all(step.ok for step in steps):

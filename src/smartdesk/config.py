@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     # it through a single long-lived process (``smartdesk chat`` or ``smartdesk serve``).
     ticketing_backend: Literal["jira", "fake"] = "jira"
 
+    # Knowledge-base retriever for the live app: the hybrid (dense + BM25, the measured
+    # production tier) or dense alone, to compare what BM25 adds. BM25-only is eval-only
+    # (``smartdesk eval retrieval --retriever sparse``): its scores aren't on the 0-1 scale
+    # the answer/refuse cut-off needs.
+    retriever: Literal["hybrid", "dense"] = "hybrid"
+
     # Jira (required only when ticketing_backend == "jira")
     jira_base_url: str
     jira_email: str

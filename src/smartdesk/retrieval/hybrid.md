@@ -11,7 +11,10 @@ the dense control and sparse alone, reaching perfect Hit@1/MRR@1 across every ca
 
 - `HybridRetriever(dense, sparse, *, candidate_pool=100, rrf_c=60)`
 - `retrieve(question, k=5) -> list[RetrievedChunk]` — ordered by Reciprocal Rank Fusion;
-  each chunk's `score` is its **dense cosine** (not the RRF score), `rank` is the fused rank.
+  each chunk's `score` is its **dense cosine** (not the RRF score), `rank` is the fused rank,
+  and `dense_rank` / `sparse_rank` say where it ranked under each retriever alone (None if
+  absent). The live trace uses these to show what BM25 changed.
+- `mode = "hybrid"` (the dense and sparse retrievers say `"dense"` / `"bm25"`).
 
 ## Why it's shaped this way
 

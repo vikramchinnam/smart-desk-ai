@@ -9,13 +9,16 @@ The agent itself depends only on the abstract ports (see :class:`~smartdesk.agen
 AgentDeps`); tests inject fakes and never reach this module.
 """
 
-from smartdesk.agent.answer import OpenAIAnswerer
+from typing import Literal
+
+from smartdesk.agent.answer import OpenAIAnswerer, Retriever
 from smartdesk.agent.conversation import Conversation
 from smartdesk.agent.intents import OpenAIIntentClassifier
 from smartdesk.agent.nodes import AgentDeps
 from smartdesk.config import Settings
 from smartdesk.ingestion.embed import OpenAIEmbedder
 from smartdesk.ingestion.index import ChromaIndex
+from smartdesk.models import ChunkMetadata
 from smartdesk.retrieval.dense import DenseRetriever
 from smartdesk.retrieval.hybrid import HybridRetriever
 from smartdesk.retrieval.sparse import SparseRetriever
@@ -42,6 +45,17 @@ def build_ticketing(settings: Settings) -> TicketingPort:
     )
 
 
+def build_retriever(
+    mode: Literal["hybrid", "dense"],
+    dense: DenseRetriever,
+    corpus: list[tuple[str, ChunkMetadata]],
+) -> Retriever:
+    """The live app's retriever: the hybrid (dense + BM25 over ``corpus``) or dense alone."""
+    if mode == "dense":
+        return dense
+    return HybridRetriever(dense, SparseRetriever(corpus))
+
+
 def build_conversation(settings: Settings) -> Conversation:
     """Wire the production adapters into a multi-turn :class:`Conversation`.
 
@@ -56,7 +70,7 @@ def build_conversation(settings: Settings) -> Conversation:
     embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
     index = ChromaIndex.persistent(settings.chroma_path)
     dense = DenseRetriever(embedder=embedder, index=index)
-    retriever = HybridRetriever(dense, SparseRetriever(index.all_chunks()))
+    retriever = build_retriever(settings.retriever, dense, index.all_chunks())
     deps = AgentDeps(
         retriever=retriever,
         answerer=OpenAIAnswerer(settings.openai_api_key, settings.openai_model),

@@ -103,3 +103,34 @@ def test_hybrid_reports_the_dense_cosine_not_the_rrf_score() -> None:
 def test_hybrid_satisfies_the_retriever_protocol() -> None:
     hybrid = _hybrid(ChromaIndex.ephemeral())
     assert isinstance(hybrid.retrieve("vpn", k=1)[0], RetrievedChunk)
+
+
+def test_hybrid_records_each_results_dense_and_bm25_rank() -> None:
+    # The live trace reads these to show what BM25 changed versus dense alone.
+    index = ChromaIndex.ephemeral()
+    dense = _dense(index)
+    sparse = SparseRetriever(_corpus())
+    question = "GlobalReach VPN client"
+    dense_rank = {r.text: r.rank for r in dense.retrieve(question, k=10)}
+    sparse_rank = {r.text: r.rank for r in sparse.retrieve(question, k=10)}
+
+    results = HybridRetriever(dense, sparse).retrieve(question, k=3)
+
+    for r in results:
+        assert r.dense_rank == dense_rank.get(r.text)
+        assert r.sparse_rank == sparse_rank.get(r.text)
+
+
+def test_retrievers_name_their_mode() -> None:
+    index = ChromaIndex.ephemeral()
+    assert _dense(index).mode == "dense"
+    assert SparseRetriever(_corpus()).mode == "bm25"
+    assert _hybrid(ChromaIndex.ephemeral()).mode == "hybrid"
+
+
+def test_build_retriever_picks_dense_or_hybrid() -> None:
+    from smartdesk.wiring import build_retriever
+
+    dense = _dense(ChromaIndex.ephemeral())
+    assert build_retriever("dense", dense, _corpus()) is dense
+    assert isinstance(build_retriever("hybrid", dense, _corpus()), HybridRetriever)
