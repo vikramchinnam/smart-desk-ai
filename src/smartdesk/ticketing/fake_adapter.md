@@ -6,8 +6,9 @@ An in-memory `TicketingPort` for tests and eval — no network, fully determinis
 
 ## Public interface (the seam)
 
-- `FakeTicketing(project_key="SD")` — implements `create_ticket(draft) -> Ticket` and
-  `list_tickets_for(email) -> list[Ticket]`.
+- `FakeTicketing(project_key="SD")` — implements `create_ticket(draft) -> Ticket`,
+  `list_tickets_for(email) -> list[Ticket]`, and `add_comment(email, ticket_id, text)`,
+  which appends the reply only when the ticket's stamped reporter is `email`.
 - `.created: dict[str, tuple[Ticket, str]]` — created tickets keyed by id, each with its
   reporter email, so tests can inspect what was stored.
 

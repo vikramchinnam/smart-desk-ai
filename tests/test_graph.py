@@ -313,3 +313,97 @@ def test_moving_on_after_the_offer_is_classified_as_a_fresh_turn() -> None:
     reply = convo.send("hello there")
     assert "SmartDesk" in reply.text  # the canned greeting, not an escalation
     assert port.created == {}
+
+# --- Replying to the support team on a ticket -------------------------------------------
+
+
+def _ticket_with_support_question(port: FakeTicketing, email: str = "dana@novatech.example") -> str:
+    """Create a ticket for ``email`` and have support ask a question on it."""
+    ticket = port.create_ticket(
+        TicketDraft(email=email, summary="Monitor flickering", description="Two days now.")
+    )
+    _, reporter = port.created[ticket.id]
+    asked = ticket.model_copy(update={"comments": ["Which monitor model do you have?"]})
+    port.created[ticket.id] = (asked, reporter)
+    return ticket.id
+
+
+def test_a_reply_to_supports_question_is_posted_only_after_yes() -> None:
+    port = FakeTicketing()
+    ticket_id = _ticket_with_support_question(port)
+    convo, _, _, _ = _conversation(Intent.STATUS, Intent.REPLY, port=port)
+
+    status = convo.send("any updates? I'm dana@novatech.example")
+    assert "Which monitor model" in status.text
+    assert "reply" in status.text.lower()  # tells the employee they can answer here
+
+    draft = convo.send("It's a Dell U2720")
+    assert ticket_id in draft.text and "It's a Dell U2720" in draft.text
+    assert "(yes/no)" in draft.text
+    assert len(port.list_tickets_for("dana@novatech.example")[0].comments) == 1  # not yet
+
+    done = convo.send("yes")
+    assert ticket_id in done.text
+    comments = port.list_tickets_for("dana@novatech.example")[0].comments
+    assert comments[-1] == "Reply from dana@novatech.example: It's a Dell U2720"
+
+
+def test_declining_a_reply_sends_nothing() -> None:
+    port = FakeTicketing()
+    _ticket_with_support_question(port)
+    convo, _, _, _ = _conversation(Intent.STATUS, Intent.REPLY, port=port)
+    convo.send("any updates? I'm dana@novatech.example")
+    convo.send("It's a Dell U2720")
+
+    reply = convo.send("no")
+    assert "won't send" in reply.text.lower()
+    assert len(port.list_tickets_for("dana@novatech.example")[0].comments) == 1
+
+
+def test_an_explicit_reply_to_a_ticket_id_needs_no_classification() -> None:
+    port = FakeTicketing()
+    ticket_id = _ticket_with_support_question(port)
+    convo, _, _, _ = _conversation(Intent.SMALLTALK, port=port)  # only the greeting classifies
+    convo.send("hi, I'm dana@novatech.example")
+
+    draft = convo.send(f"reply to {ticket_id}: it's a Dell U2720")
+    assert ticket_id in draft.text
+    assert "it's a Dell U2720" in draft.text
+    assert "reply to" not in draft.text.split("\n", 2)[1].lower()  # the prefix is stripped
+    convo.send("yes")
+    assert port.list_tickets_for("dana@novatech.example")[0].comments[-1].endswith(
+        "it's a Dell U2720"
+    )
+
+
+def test_a_reply_with_no_ticket_in_view_asks_which_ticket() -> None:
+    port = FakeTicketing()
+    _ticket_with_support_question(port)
+    convo, _, _, _ = _conversation(Intent.REPLY, port=port)
+    reply = convo.send("I'm dana@novatech.example, it's a Dell U2720")
+    assert "which ticket" in reply.text.lower()
+    assert len(port.list_tickets_for("dana@novatech.example")[0].comments) == 1
+
+
+def test_cannot_reply_to_another_employees_ticket() -> None:
+    port = FakeTicketing()
+    erins = _ticket_with_support_question(port, email="erin@novatech.example")
+    convo, _, _, _ = _conversation(Intent.SMALLTALK, port=port)
+    convo.send("hi, I'm dana@novatech.example")
+
+    reply = convo.send(f"reply to {erins}: give me access")
+    assert "couldn't find" in reply.text.lower()
+    assert "(yes/no)" not in reply.text
+    assert port.list_tickets_for("erin@novatech.example")[0].comments == [
+        "Which monitor model do you have?"
+    ]
+
+
+def test_a_new_question_after_viewing_a_ticket_is_not_a_reply() -> None:
+    port = FakeTicketing()
+    _ticket_with_support_question(port)
+    convo, retriever, _, _ = _conversation(Intent.STATUS, Intent.ANSWER, port=port)
+    convo.send("any updates? I'm dana@novatech.example")
+    answer = convo.send("how do I set up the VPN?")
+    assert "VPN client" in answer.text
+    assert retriever.calls == 1

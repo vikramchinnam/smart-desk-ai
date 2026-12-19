@@ -35,6 +35,7 @@ class Conversation:
         self._pending: Pending | None = None
         self._last_question: str | None = None
         self._draft_issue: str | None = None
+        self._ticket_in_view: str | None = None
         self._history: list[tuple[str, str]] = []
 
     @property
@@ -51,6 +52,7 @@ class Conversation:
             "history": self._history,
             "last_question": self._last_question,
             "draft_issue": self._draft_issue,
+            "ticket_in_view": self._ticket_in_view,
             "citations": [],
         }
         try:
@@ -68,6 +70,7 @@ class Conversation:
         self._pending = result.get("pending")
         self._last_question = result.get("last_question")
         self._draft_issue = result.get("draft_issue")
+        self._ticket_in_view = result.get("ticket_in_view")
         reply = Reply(text=result["reply"], citations=result.get("citations", []))
         self._history.append(("user", message))
         self._history.append(("assistant", reply.text))

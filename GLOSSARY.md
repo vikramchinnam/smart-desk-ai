@@ -31,6 +31,10 @@ _Avoid_: Issue, case, request
 The single Jira login SmartDesk uses to create and read every Support Ticket. Jira's own "reporter" field is therefore always the Service Account. The Employee a ticket belongs to is recorded on the ticket as a **Reporter Label** (`reporter:<email>`, lower-cased), and status lookups search on that label. See ADR-0001.
 _Avoid_: Bot user, admin account
 
+**Ticket Reply**:
+The Employee's answer or follow-up to the support team on one of their own Support Tickets, posted to the ticket as a comment attributed to their email ("Reply from <email>: …"). Like a Support Ticket, it is shown for confirmation first and only posted on an explicit yes.
+_Avoid_: Comment (from the Employee's side), message, note
+
 **Ticket Draft**:
 A proposed Support Ticket — the Employee's email, summary, and description (category and priority optional) — assembled and shown for review before anything is created. Its mandatory fields are guaranteed present by construction, and a ticket is created from it only after the Employee explicitly confirms (human-in-the-loop); SmartDesk never creates one silently.
 _Avoid_: Draft ticket, pending ticket

@@ -12,7 +12,12 @@ from smartdesk.models import Category, Priority, Ticket, TicketDraft, TicketStat
 from smartdesk.resilience import ServiceError
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ticketing.fake_adapter import FakeTicketing
-from smartdesk.ticketing.jira_adapter import JiraAdapter, issue_payload, search_payload
+from smartdesk.ticketing.jira_adapter import (
+    JiraAdapter,
+    comment_payload,
+    issue_payload,
+    search_payload,
+)
 
 
 def _draft(**overrides: object) -> TicketDraft:
@@ -540,3 +545,50 @@ def test_prompt_injection_cannot_enumerate_other_users_tickets() -> None:
     assert mine == []
     # And there is no enumeration capability on the port to reach everyone's tickets.
     assert not hasattr(port, "list_all_tickets")
+
+# --- Replies to the support team (adding a comment to the employee's own ticket) -------
+
+
+def test_fake_adapter_adds_a_reply_only_to_the_employees_own_ticket() -> None:
+    port = FakeTicketing()
+    mine = port.create_ticket(_draft(email="dana@novatech.example"))
+    theirs = port.create_ticket(_draft(email="erin@novatech.example"))
+
+    assert port.add_comment("dana@novatech.example", mine.id, "It's a Dell U2720.") is True
+    assert port.add_comment("dana@novatech.example", theirs.id, "sneaky") is False
+    assert port.add_comment("dana@novatech.example", "SD-999", "nobody") is False
+
+    (found,) = port.list_tickets_for("dana@novatech.example")
+    assert found.comments == ["Reply from dana@novatech.example: It's a Dell U2720."]
+    assert port.list_tickets_for("erin@novatech.example")[0].comments == []
+
+
+def test_comment_payload_attributes_the_reply_to_the_employee() -> None:
+    body = comment_payload("dana@novatech.example", "It's a Dell U2720.")["body"]
+    assert body["type"] == "doc"
+    assert "Reply from dana@novatech.example: It's a Dell U2720." in str(body)
+
+
+def test_jira_adapter_posts_a_reply_after_checking_the_ticket_is_theirs() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    ticket = adapter.create_ticket(_draft())
+    posted: list[tuple[str, dict]] = []
+    original_post = jira.post
+
+    def post(url: str, body: dict, auth: tuple[str, str]) -> dict:
+        if url.endswith("/comment"):
+            posted.append((url, body))
+            return {"id": "100"}
+        return original_post(url, body, auth)
+
+    adapter = JiraAdapter(
+        "https://x.atlassian.net", "a@b.example", "tok", "SD", post=post, get=jira.get
+    )
+    assert adapter.add_comment("dana@novatech.example", ticket.id, "It's a Dell.") is True
+    assert posted[0][0] == f"https://x.atlassian.net/rest/api/3/issue/{ticket.id}/comment"
+
+    # Another employee's label, or a ticket that doesn't exist: refused, nothing posted.
+    assert adapter.add_comment("erin@novatech.example", ticket.id, "sneaky") is False
+    assert adapter.add_comment("dana@novatech.example", "SD-999", "nobody") is False
+    assert len(posted) == 1

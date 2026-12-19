@@ -16,6 +16,9 @@ issue as a `reporter:<email>` label, because Jira's own reporter is always the S
 - `search_payload(project_key, email) -> Json` — pure function building the label-scoped
   JQL search body.
 - `reporter_label(email) -> str` — the exact-match label, `reporter:<lower-cased email>`.
+- `comment_payload(email, text) -> Json` — pure function building the add-comment body (ADF).
+- `add_comment(email, ticket_id, text) -> bool` — reads the issue by key, and only if it
+  carries the employee's reporter label posts `POST /rest/api/3/issue/{key}/comment`.
 
 ## Why it's shaped this way
 

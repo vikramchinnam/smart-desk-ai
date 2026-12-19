@@ -26,6 +26,7 @@ from urllib.request import Request, urlopen
 
 from smartdesk.models import Ticket, TicketDraft, TicketStatus
 from smartdesk.resilience import call_jira
+from smartdesk.ticketing.port import employee_reply
 
 # A JSON object sent to or received from Jira.
 Json = dict[str, Any]
@@ -97,6 +98,11 @@ def search_payload(project_key: str, email: str) -> Json:
     safe = reporter_label(email).replace("\\", "\\\\").replace('"', '\\"')
     jql = f'project = "{project_key}" AND labels = "{safe}" ORDER BY created DESC'
     return {"jql": jql, "fields": ["summary", "status", "comment", "labels"]}
+
+
+def comment_payload(email: str, text: str) -> Json:
+    """Build the body for adding the employee's reply as a Jira comment (REST v3, ADF)."""
+    return {"body": _adf(employee_reply(email, text))}
 
 
 def _status_from_jira(status: Json) -> TicketStatus:
@@ -232,6 +238,27 @@ class JiraAdapter:
             return unindexed + found
 
         return call_jira(_search)
+
+    def add_comment(self, email: str, ticket_id: str, text: str) -> bool:
+        """Post the employee's reply on their own ticket (spec §9 ownership, checked in code).
+
+        The ticket is read by key first (immediately consistent) and must carry the
+        employee's reporter label. Otherwise nothing is posted and False is returned, the
+        same answer whether the ticket is missing or someone else's.
+        """
+        label = reporter_label(email)
+
+        def _comment() -> bool:
+            if self._fetch(ticket_id, label) is None:
+                return False
+            self._post(
+                f"{self._base}/rest/api/3/issue/{ticket_id}/comment",
+                comment_payload(email, text),
+                self._auth,
+            )
+            return True
+
+        return call_jira(_comment)
 
     def _fetch(self, key: str, label: str) -> Ticket | None:
         """Read one issue by key; None if it was deleted or no longer carries ``label``."""
