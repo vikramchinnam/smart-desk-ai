@@ -60,7 +60,13 @@ class AwaitingEmail(BaseModel):
     flow: Literal["status", "escalate"]
 
 
-Pending = Confirmation | Selection | AwaitingEmail
+class TicketOffer(BaseModel):
+    """Pending offer: SmartDesk refused ``question`` and offered to raise a ticket for it."""
+
+    question: str
+
+
+Pending = Confirmation | Selection | AwaitingEmail | TicketOffer
 
 
 class ConversationState(TypedDict, total=False):
@@ -115,6 +121,12 @@ def _is_yes(text: str) -> bool:
 def _is_no(text: str) -> bool:
     n = _norm(text)
     return bool(n) and (n in _NO or n.split()[0] in _NO)
+
+
+def _is_email_reply(text: str) -> bool:
+    """A short reply that is essentially just an email ("dana@x.com", "it's dana@x.com")."""
+    email = _extract_email(text)
+    return email is not None and len(text.replace(email, " ").split()) <= 3
 
 
 def _summarize(issue: str, limit: int = 80) -> str:
@@ -178,7 +190,17 @@ class AgentNodes:
             out["next_node"] = "select"
         elif isinstance(pending, AwaitingEmail):
             out["next_node"] = pending.flow
+        elif isinstance(pending, TicketOffer) and (_is_yes(message) or _is_email_reply(message)):
+            # Accepting the offer that came with a refusal: escalate the refused question.
+            out["next_node"] = "escalate"
+            out["draft_issue"] = pending.question
+            out["pending"] = None
+        elif isinstance(pending, TicketOffer) and _is_no(message):
+            out["next_node"] = "decline_offer"
+            out["pending"] = None
         else:
+            # Any other reply (including ignoring an offer) is a fresh turn.
+            out["pending"] = None
             intent = self._deps.classifier.classify(message, state.get("history", []))
             out["next_node"] = intent.value
             if intent == Intent.ANSWER:
@@ -194,8 +216,19 @@ class AgentNodes:
 
     def answer(self, state: ConversationState) -> ConversationState:
         """Grounded, cited answer from the knowledge base, or a refusal that offers a ticket."""
-        result = answer_question(state["user_message"], self._deps.retriever, self._deps.answerer)
-        return {"reply": result.answer, "citations": result.citations, "pending": None}
+        question = state["user_message"]
+        result = answer_question(question, self._deps.retriever, self._deps.answerer)
+        # A refusal ends by offering a ticket; remember the question so a "yes" can accept it.
+        pending = None if result.answered else TicketOffer(question=question)
+        return {"reply": result.answer, "citations": result.citations, "pending": pending}
+
+    def decline_offer(self, state: ConversationState) -> ConversationState:
+        """The employee turned down the ticket offered with a refusal."""
+        return {
+            "reply": "No problem — I won't raise a ticket. Let me know if there's anything "
+            "else I can help with.",
+            "citations": [],
+        }
 
     def escalate(self, state: ConversationState) -> ConversationState:
         """Draft a ticket and ask for confirmation, requesting the email first if unknown."""

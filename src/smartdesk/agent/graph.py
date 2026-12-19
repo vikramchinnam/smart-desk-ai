@@ -29,6 +29,7 @@ _ROUTES: dict[Hashable, str] = {
     "out_of_scope": "out_of_scope",
     "confirm": "confirm",
     "select": "select",
+    "decline_offer": "decline_offer",
 }
 
 
@@ -47,12 +48,13 @@ def build_graph(deps: AgentDeps) -> CompiledStateGraph[ConversationState]:
     builder.add_node("confirm", nodes.confirm)
     builder.add_node("status", nodes.status)
     builder.add_node("select", nodes.select)
+    builder.add_node("decline_offer", nodes.decline_offer)
     builder.add_node("smalltalk", nodes.smalltalk)
     builder.add_node("out_of_scope", nodes.out_of_scope)
 
     builder.add_edge(START, "ingest")
     builder.add_conditional_edges("ingest", nodes.route, _ROUTES)
-    for node in ("answer", "escalate", "confirm", "status", "select", "smalltalk", "out_of_scope"):
+    for node in _ROUTES.values():  # every capability node ends the turn
         builder.add_edge(node, END)
 
     return builder.compile()

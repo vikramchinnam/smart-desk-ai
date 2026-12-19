@@ -11,13 +11,13 @@ orchestration, not new business logic.
 - `ConversationState` (TypedDict) — the state threaded through the graph for one turn:
   `user_message`, `email`, `pending`, `history`, `last_question`, `draft_issue`, and the
   outputs `reply` / `citations` (plus internal `next_node` routing scratch).
-- `Pending` = `Confirmation(draft)` | `Selection(tickets)` | `AwaitingEmail(flow)` — the
-  cross-turn context a follow-up turn is interpreted against.
+- `Pending` = `Confirmation(draft)` | `Selection(tickets)` | `AwaitingEmail(flow)` |
+  `TicketOffer(question)`: the cross-turn context a follow-up turn is interpreted against.
 - `AgentDeps` — the injected dependencies: `retriever`, `answerer`, `port`, `email_map`,
   `classifier`.
 - `AgentNodes(deps)` — the nodes bound to one dependency set: `ingest` (+ the `route`
-  selector), `answer`, `escalate`, `confirm`, `status`, `select`, `smalltalk`,
-  `out_of_scope`.
+  selector), `answer`, `escalate`, `confirm`, `status`, `select`, `decline_offer`,
+  `smalltalk`, `out_of_scope`.
 
 ## Why it's shaped this way
 
@@ -42,6 +42,11 @@ hold unchanged inside the conversation:
 a bare "yes", a ticket number, or an email reply is read in the context SmartDesk last set
 rather than being (mis)classified as a fresh intent. A node keeps a pending state across a
 turn simply by not writing `pending` in its return value.
+
+A refusal from `answer` ends by offering a ticket, so it sets `TicketOffer(question)`. On the
+next turn, a yes or a short email reply escalates the refused question (still through the
+`Confirmation` step), a no goes to `decline_offer`, and anything else clears the offer and
+is classified as a fresh turn.
 
 ## How it's verified
 

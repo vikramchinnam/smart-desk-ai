@@ -249,3 +249,67 @@ def test_multi_turn_mixed_intent_conversation() -> None:
     assert "SD-1" in status.text
     assert convo.email == "cy@novatech.example"
     assert retriever.calls == 1  # only the one answer turn hit the knowledge base
+
+# --- Accepting the ticket offer that comes with a refusal ------------------------------
+
+
+class EmptyRetriever(SpyRetriever):
+    """A retriever that finds nothing, so every question is refused with a ticket offer."""
+
+    def retrieve(self, question: str, k: int = 5) -> list[RetrievedChunk]:
+        self.calls += 1
+        return []
+
+
+def test_yes_to_a_refusals_ticket_offer_escalates_the_original_question() -> None:
+    # Only the first turn is classified: the "yes" and the email are read against the offer.
+    convo, _, port, _ = _conversation(Intent.ANSWER, retriever=EmptyRetriever())
+    refusal = convo.send("what's the office parking policy?")
+    assert "raise a support ticket" in refusal.text.lower()
+
+    ask = convo.send("yes")
+    assert "email" in ask.text.lower()
+    draft = convo.send("dana@novatech.example")
+    assert "create this ticket" in draft.text.lower()
+    assert "parking policy" in draft.text.lower()  # the refused question, not "yes"
+    assert port.created == {}  # still HITL: nothing until the explicit yes
+
+    convo.send("yes")
+    ((ticket, reporter),) = port.created.values()
+    assert reporter == "dana@novatech.example"
+    assert "parking policy" in ticket.summary.lower()
+
+
+def test_replying_with_an_email_to_the_offer_goes_straight_to_the_draft() -> None:
+    convo, _, port, _ = _conversation(Intent.ANSWER, retriever=EmptyRetriever())
+    convo.send("what's the office parking policy?")
+    draft = convo.send("dana@novatech.example")
+    assert "create this ticket" in draft.text.lower()
+    assert "parking policy" in draft.text.lower()
+    assert port.created == {}
+
+
+def test_yes_to_the_offer_reuses_a_known_email() -> None:
+    convo, _, _, _ = _conversation(Intent.ANSWER, retriever=EmptyRetriever())
+    convo.send("I'm dana@novatech.example, what's the office parking policy?")
+    draft = convo.send("yes please")
+    assert "create this ticket" in draft.text.lower()
+    assert "email address" not in draft.text.lower()
+
+
+def test_no_to_the_offer_creates_nothing() -> None:
+    convo, _, port, _ = _conversation(Intent.ANSWER, retriever=EmptyRetriever())
+    convo.send("what's the office parking policy?")
+    reply = convo.send("no thanks")
+    assert "won't raise a ticket" in reply.text.lower()
+    assert port.created == {}
+
+
+def test_moving_on_after_the_offer_is_classified_as_a_fresh_turn() -> None:
+    convo, _, port, _ = _conversation(
+        Intent.ANSWER, Intent.SMALLTALK, retriever=EmptyRetriever()
+    )
+    convo.send("what's the office parking policy?")
+    reply = convo.send("hello there")
+    assert "SmartDesk" in reply.text  # the canned greeting, not an escalation
+    assert port.created == {}
