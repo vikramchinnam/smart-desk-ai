@@ -6,9 +6,10 @@ Assemble the LangGraph `StateGraph` that orchestrates SmartDesk's flows (spec §
 
 ## Public interface (the seam)
 
-- `build_graph(deps: AgentDeps) -> CompiledStateGraph` — compile the conversation graph
-  wired to injected dependencies. The result is pure over its input state: a turn's state
-  in, the next state out.
+- `build_graph(deps: AgentDeps, recorder: TraceRecorder | None = None) -> CompiledStateGraph`
+  — compile the conversation graph wired to injected dependencies. The result is pure over
+  its input state: a turn's state in, the next state out. With a `recorder`, the route chosen
+  each turn is recorded on it (see [trace](trace.md)).
 
 ## Why it's shaped this way
 

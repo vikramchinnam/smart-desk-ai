@@ -28,6 +28,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from smartdesk.agent.conversation import Conversation
+from smartdesk.agent.trace import TraceEvent
 from smartdesk.config import Settings, get_settings
 from smartdesk.models import Citation
 from smartdesk.wiring import build_conversation
@@ -49,6 +50,8 @@ class ChatResponse(BaseModel):
     reply: str
     citations: list[Citation] = []
     email: str | None = None
+    route: str | None = None
+    trace: list[TraceEvent] = []
 
 
 class _SessionRegistry:
@@ -127,6 +130,8 @@ def create_app(factory: ConversationFactory) -> FastAPI:
             reply=reply.text,
             citations=reply.citations,
             email=conversation.email,
+            route=reply.route,
+            trace=reply.trace,
         )
 
     return app

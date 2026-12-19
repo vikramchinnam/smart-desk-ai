@@ -5,9 +5,12 @@ per-session memory, citation serialisation, unknown-session handling — is exer
 API key, no network, and no real agent.
 """
 
+from datetime import datetime
+
 from fastapi.testclient import TestClient
 
 from smartdesk.agent.conversation import Reply
+from smartdesk.agent.trace import TraceEvent
 from smartdesk.api.main import create_app
 from smartdesk.models import Citation
 
@@ -89,9 +92,7 @@ def test_each_new_session_gets_a_distinct_id_and_its_own_conversation() -> None:
 def test_chat_serialises_citations() -> None:
     client, _ = _client_with_one_fake()
     body = client.post("/chat", json={"message": "how do I set up the VPN?"}).json()
-    assert body["citations"] == [
-        {"doc_id": "it-vpn", "title": "VPN Setup", "section": "Install"}
-    ]
+    assert body["citations"] == [{"doc_id": "it-vpn", "title": "VPN Setup", "section": "Install"}]
 
 
 def test_chat_with_unknown_session_id_returns_404() -> None:
@@ -104,3 +105,29 @@ def test_chat_rejects_an_empty_message() -> None:
     client, _ = _client_with_one_fake()
     response = client.post("/chat", json={"message": ""})
     assert response.status_code == 422  # pydantic min_length guard
+
+
+def test_chat_returns_the_turns_route_and_trace() -> None:
+    class _TracedFake(_FakeConversation):
+        def send(self, message: str) -> Reply:
+            event = TraceEvent(
+                at=datetime(2026, 12, 19, 12, 0),
+                component="router",
+                action="route",
+                detail="answer",
+            )
+            return Reply(text="ok", route="answer", trace=[event])
+
+    client = TestClient(create_app(_TracedFake))
+    body = client.post("/chat", json={"message": "how do I set up the VPN?"}).json()
+
+    assert body["route"] == "answer"
+    assert body["trace"] == [
+        {
+            "at": "2026-12-19T12:00:00",
+            "component": "router",
+            "action": "route",
+            "detail": "answer",
+            "ok": True,
+        }
+    ]
