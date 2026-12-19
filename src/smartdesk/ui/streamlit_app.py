@@ -161,11 +161,13 @@ def _describe(event: TraceEvent) -> TraceStep:
         detail = f"{hits} passage(s) · top score {top}" if top else "No matching passages"
     else:
         name, routing = "Ticketing", False
-        ticket = d.split()[0] if d else ""
+        words = d.split()
+        ticket = words[0] if words else ""
+        refused = len(words) > 1 and words[1] == "refused"  # add_comment returned False
         detail = {
             "create": f"Created {ticket}",
             "list": f"{_detail_value(d, 'tickets')} ticket(s) found",
-            "comment": f"Reply added to {ticket}",
+            "comment": f"Reply to {ticket} refused" if refused else f"Reply added to {ticket}",
         }.get(event.action, event.action)
         if who:
             detail += f", as {who}"

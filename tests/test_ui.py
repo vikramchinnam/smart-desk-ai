@@ -269,3 +269,10 @@ def test_app_fills_the_trace_and_audit_panels_from_the_backend_trace(
 
 def test_as_markdown_keeps_single_line_breaks() -> None:
     assert streamlit_app.as_markdown("Reporter: a\nSummary: b") == "Reporter: a  \nSummary: b"
+
+
+def test_trace_steps_show_a_refused_ticket_reply_as_refused() -> None:
+    steps = streamlit_app.trace_steps(
+        [_event("ticketing", "comment", "SD-1 refused  on_behalf=a@x.example")], []
+    )
+    assert steps[0].detail == "Reply to SD-1 refused, as a@x.example"
