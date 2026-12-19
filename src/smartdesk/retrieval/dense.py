@@ -14,6 +14,8 @@ from smartdesk.models import RetrievedChunk
 class DenseRetriever:
     """Embed a question and return the nearest knowledge-base chunks, ranked."""
 
+    mode = "dense"
+
     def __init__(self, embedder: Embedder, index: ChromaIndex) -> None:
         self._embedder = embedder
         self._index = index

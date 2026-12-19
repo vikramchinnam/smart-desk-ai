@@ -105,13 +105,39 @@ class _TracedRetriever:
         self._inner, self._rec = inner, rec
 
     def retrieve(self, question: str, k: int = 5) -> list[RetrievedChunk]:
+        mode = getattr(self._inner, "mode", None)
+
         def describe(chunks: list[RetrievedChunk]) -> str:
             top = f"  top={max(c.score for c in chunks):.2f}" if chunks else ""
-            return f"hits={len(chunks)}{top}"
+            detail = f"hits={len(chunks)}{top}"
+            if mode:
+                detail += f"  mode={mode}"
+            if mode == "hybrid":
+                detail += _bm25_effect(chunks)
+            return detail
 
         return self._rec.call(
             "knowledge_base", "search", lambda: self._inner.retrieve(question, k=k), describe
         )
+
+
+def _bm25_effect(chunks: list[RetrievedChunk]) -> str:
+    """What fusing in BM25 changed versus dense alone, for the top results.
+
+    A result BM25 moved up ranks higher than its dense rank (or wasn't in the dense ranking
+    at all); one it moved down ranks lower. ``lift`` / ``drop`` name the biggest move each
+    way as ``doc_id:dense_rank>hybrid_rank``.
+    """
+    up = [c for c in chunks if c.dense_rank is None or c.rank < c.dense_rank]
+    down = [c for c in chunks if c.dense_rank is not None and c.rank > c.dense_rank]
+    detail = f"  bm25_up={len(up)}  bm25_down={len(down)}"
+    if up:
+        c = max(up, key=lambda c: (c.dense_rank or len(chunks) + 1) - c.rank)
+        detail += f"  lift={c.metadata.doc_id}:{c.dense_rank or '-'}>{c.rank}"
+    if down:
+        c = max(down, key=lambda c: c.rank - (c.dense_rank or 0))
+        detail += f"  drop={c.metadata.doc_id}:{c.dense_rank}>{c.rank}"
+    return detail
 
 
 class _TracedAnswerer:

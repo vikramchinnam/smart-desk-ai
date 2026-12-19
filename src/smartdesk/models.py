@@ -72,12 +72,19 @@ class Citation(BaseModel):
 
 
 class RetrievedChunk(BaseModel):
-    """A chunk returned by the retriever, with its score and rank."""
+    """A chunk returned by the retriever, with its score and rank.
+
+    ``dense_rank`` / ``sparse_rank`` are set only by the hybrid retriever: where the chunk
+    ranked under dense and under BM25 alone (None if absent from that ranking), so the live
+    trace can show what BM25 changed.
+    """
 
     text: str
     metadata: ChunkMetadata
     score: float
     rank: int
+    dense_rank: int | None = None
+    sparse_rank: int | None = None
 
 
 class Employee(BaseModel):

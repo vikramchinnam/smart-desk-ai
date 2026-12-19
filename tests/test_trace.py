@@ -110,3 +110,65 @@ def test_a_backend_outage_is_recorded_as_a_failed_step() -> None:
     failed = reply.trace[-1]
     assert (failed.component, failed.action, failed.ok) == ("ticketing", "create", False)
     assert failed.detail == "unavailable  on_behalf=sam@novatech.example"
+
+
+class _ModedRetriever:
+    """A retriever that names its mode and returns chunks with dense/BM25 provenance."""
+
+    def __init__(self, mode: str, chunks: list[RetrievedChunk]) -> None:
+        self.mode = mode
+        self._chunks = chunks
+
+    def retrieve(self, question: str, k: int = 5) -> list[RetrievedChunk]:
+        return self._chunks
+
+
+def _hit(doc_id: str, rank: int, dense_rank: int | None, score: float = 0.5) -> RetrievedChunk:
+    meta = ChunkMetadata(
+        doc_id=doc_id,
+        title=doc_id,
+        domain=Domain.IT,
+        doc_type=DocType.PROCEDURE,
+        section="s",
+        source=f"{doc_id}.md",
+    )
+    return RetrievedChunk(
+        text=doc_id, metadata=meta, score=score, rank=rank, dense_rank=dense_rank, sparse_rank=1
+    )
+
+
+def _search_detail(retriever: _ModedRetriever) -> str:
+    deps = AgentDeps(
+        retriever=retriever,
+        answerer=_Answerer(),
+        port=FakeTicketing(),
+        email_map=EmailTicketMap(":memory:"),
+        classifier=_Classifier(Intent.ANSWER),
+    )
+    reply = Conversation(deps, TraceRecorder(clock=lambda: _NOON)).send("q?")
+    (search,) = [e for e in reply.trace if e.component == "knowledge_base"]
+    return search.detail
+
+
+def test_a_hybrid_search_records_what_bm25_moved_up_and_down() -> None:
+    hits = [
+        _hit("it-vpn-setup", rank=1, dense_rank=3, score=0.42),  # BM25 raised it 3 -> 1
+        _hit("it-support-faq", rank=2, dense_rank=2, score=0.56),  # unchanged
+        _hit("it-password-reset", rank=3, dense_rank=1, score=0.35),  # BM25 lowered it 1 -> 3
+    ]
+    detail = _search_detail(_ModedRetriever("hybrid", hits))
+    assert detail == (
+        "hits=3  top=0.56  mode=hybrid  bm25_up=1  bm25_down=1"
+        "  lift=it-vpn-setup:3>1  drop=it-password-reset:1>3"
+    )
+
+
+def test_a_hybrid_search_that_keeps_the_dense_order_says_so() -> None:
+    hits = [_hit("a", rank=1, dense_rank=1), _hit("b", rank=2, dense_rank=2)]
+    detail = _search_detail(_ModedRetriever("hybrid", hits))
+    assert detail == "hits=2  top=0.50  mode=hybrid  bm25_up=0  bm25_down=0"
+
+
+def test_a_dense_only_search_is_labelled_dense() -> None:
+    detail = _search_detail(_ModedRetriever("dense", [_hit("a", rank=1, dense_rank=None)]))
+    assert detail == "hits=1  top=0.50  mode=dense"

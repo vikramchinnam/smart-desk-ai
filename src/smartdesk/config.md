@@ -10,7 +10,8 @@ set rather than failing deep in a later call (spec §1 "Validation by type", §1
 ## Public interface (the seam)
 
 - `Settings` — `pydantic-settings` model: OpenAI (`openai_api_key`, `openai_model`,
-  `embedding_model`), `ticketing_backend` (`"jira"` | `"fake"`, default `"jira"`), Jira
+  `embedding_model`), `ticketing_backend` (`"jira"` | `"fake"`, default `"jira"`), `retriever`
+  (`"hybrid"` | `"dense"`, default `"hybrid"`; BM25-only is eval-only), Jira
   (`jira_*`), and storage (`chroma_path`, default `./.chroma`).
 - `get_settings(env_file=".env") -> Settings` — load + validate.
 - `ConfigError` — raised with a message listing all missing/invalid keys.

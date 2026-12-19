@@ -63,6 +63,8 @@ class _Document:
 class SparseRetriever:
     """BM25 lexical retrieval over an in-memory copy of the indexed corpus."""
 
+    mode = "bm25"
+
     def __init__(self, corpus: list[tuple[str, ChunkMetadata]]) -> None:
         self._docs = [_Document(text, meta) for text, meta in corpus]
         n = len(self._docs)

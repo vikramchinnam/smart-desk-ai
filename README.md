@@ -291,4 +291,9 @@ All secrets are read from environment variables (or a local `.env`); nothing is 
 `smartdesk check` fails fast with a clear message listing any missing required keys, and
 reports the active model and ticketing backend. `TICKETING_BACKEND` (`jira` | `fake`,
 default `jira`) selects the ticketing adapter; the `JIRA_*` keys are required only for the
-`jira` backend. See [`.env.example`](.env.example) for the full list.
+`jira` backend. `RETRIEVER` (`hybrid` | `dense`, default `hybrid`) picks the knowledge-base
+retriever: `dense` turns BM25 off so you can compare. In hybrid mode the live trace shows a
+"BM25 keyword match" step saying what BM25 moved up or down versus dense alone. BM25-only
+isn't allowed in the live app, because its scores aren't on the 0–1 scale the answer/refuse
+cut-off reads. Compare it with `smartdesk eval retrieval --retriever sparse`.
+See [`.env.example`](.env.example) for the full list.
