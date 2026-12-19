@@ -26,6 +26,8 @@ RUN pip install .
 # Runtime data the service needs at run time: the knowledge base (for `smartdesk ingest`)
 # and the entrypoint that builds the index on first boot.
 COPY kb ./kb
+# Streamlit reads its theme from ./.streamlit; it pins the UI to light (see config.toml).
+COPY .streamlit ./.streamlit
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 

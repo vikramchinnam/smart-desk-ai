@@ -277,7 +277,7 @@ def audit_html(events: list[TraceEvent]) -> str:
 
 _CSS = """
 <style>
-.stApp { background: #f3f2ee; }
+.stApp { background: #f3f2ee; color: #1d1d1b; }
 header[data-testid="stHeader"] { background: transparent; }
 .block-container { padding-top: 1.2rem; max-width: 1500px; }
 .sd-header { display: flex; align-items: center; justify-content: space-between;
@@ -285,7 +285,8 @@ header[data-testid="stHeader"] { background: transparent; }
   margin-bottom: 14px; box-shadow: inset 0 -3px 0 0 #e6e4de; }
 .sd-brand { font-weight: 700; font-size: 1.3rem; color: #1d1d1b; margin-right: 12px; }
 .sd-date { color: #8a8780; }
-.sd-pill { background: #ecebe6; border-radius: 999px; padding: 6px 18px; font-weight: 500; }
+.sd-pill { background: #ecebe6; color: #1d1d1b; border-radius: 999px; padding: 6px 18px;
+  font-weight: 500; }
 .sd-user { display: flex; align-items: center; gap: 12px; }
 .sd-avatar { width: 42px; height: 42px; border-radius: 50%; background: #1f8a63; color: #fff;
   display: flex; align-items: center; justify-content: center; font-weight: 600; }
@@ -319,7 +320,7 @@ header[data-testid="stHeader"] { background: transparent; }
 .st-key-chat_panel [data-testid="stChatMessage"] { background: transparent; padding: 4px 0;
   display: flex; justify-content: flex-start; }
 .st-key-chat_panel [data-testid^="stChatMessageAvatar"] { display: none; }
-.st-key-chat_panel [data-testid="stChatMessageContent"] { background: #f1f0ec;
+.st-key-chat_panel [data-testid="stChatMessageContent"] { background: #f1f0ec; color: #1d1d1b;
   border-radius: 10px; padding: 10px 16px; width: fit-content; max-width: 88%; flex: 0 1 auto;
   margin: 0; }
 .st-key-chat_panel [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
