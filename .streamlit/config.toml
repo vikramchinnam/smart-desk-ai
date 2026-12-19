@@ -1,0 +1,5 @@
+# The console UI is designed light-only: its panels, bubbles and trace cards use fixed light
+# colours. Without this, a browser or OS in dark mode switches Streamlit to its dark theme,
+# which draws near-white text on those light panels and makes the replies unreadable.
+[theme]
+base = "light"
