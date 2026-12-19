@@ -1,5 +1,6 @@
 """Behavior of the ticketing adapters, the email map, and the HITL escalation flow."""
 
+import re
 from urllib.error import HTTPError
 
 import pytest
@@ -11,7 +12,12 @@ from smartdesk.models import Category, Priority, Ticket, TicketDraft, TicketStat
 from smartdesk.resilience import ServiceError
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ticketing.fake_adapter import FakeTicketing
-from smartdesk.ticketing.jira_adapter import JiraAdapter, issue_payload, search_payload
+from smartdesk.ticketing.jira_adapter import (
+    JiraAdapter,
+    comment_payload,
+    issue_payload,
+    search_payload,
+)
 
 
 def _draft(**overrides: object) -> TicketDraft:
@@ -82,13 +88,31 @@ def test_issue_payload_carries_mandatory_fields_as_adf() -> None:
     assert payload["description"]["type"] == "doc"
     text = payload["description"]["content"][0]["content"][0]["text"]
     assert text.startswith("Black screen")
-    assert "labels" not in payload  # category omitted → no label
+    # The service account files every issue, so the employee is recorded on the ticket itself:
+    # an exact-match reporter label (what status searches on) plus a readable description line.
+    assert payload["labels"] == ["reporter:dana@novatech.example"]
+    assert "Reported by: dana@novatech.example" in str(payload["description"])
 
 
 def test_issue_payload_maps_category_and_priority_when_present() -> None:
     payload = issue_payload("SD", _draft(category=Category.IT, priority=Priority.HIGH))["fields"]
-    assert payload["labels"] == ["IT"]
+    assert payload["labels"] == ["reporter:dana@novatech.example", "IT"]
     assert payload["priority"] == {"name": "High"}
+
+
+def test_issue_payload_maps_critical_to_jiras_highest_priority() -> None:
+    # Jira's stock priorities are Highest/High/Medium/Low/Lowest — there is no "Critical".
+    payload = issue_payload("SD", _draft(priority=Priority.CRITICAL))["fields"]
+    assert payload["priority"] == {"name": "Highest"}
+
+
+def test_reporter_label_is_case_insensitive_on_the_email() -> None:
+    # Dana typing her email in a different case must still find her own tickets.
+    upper = issue_payload("SD", _draft(email="Dana@NovaTech.example"))["fields"]["labels"]
+    assert upper == ["reporter:dana@novatech.example"]
+    assert search_payload("SD", "DANA@novatech.example")["jql"] == (
+        'project = "SD" AND labels = "reporter:dana@novatech.example" ORDER BY created DESC'
+    )
 
 
 def test_jira_adapter_creates_an_issue_and_builds_the_ticket() -> None:
@@ -266,18 +290,21 @@ def test_fake_adapter_read_isolates_by_reporter_and_hides_existence() -> None:
 # --- Read path: Jira reporter-scoped JQL search ----------------------------------------
 
 
-def test_search_payload_scopes_jql_to_project_and_reporter() -> None:
+def test_search_payload_scopes_jql_to_project_and_reporter_label() -> None:
     payload = search_payload("SD", "dana@novatech.example")
     assert payload["jql"] == (
-        'project = "SD" AND reporter = "dana@novatech.example" ORDER BY created DESC'
+        'project = "SD" AND labels = "reporter:dana@novatech.example" ORDER BY created DESC'
     )
-    assert "status" in payload["fields"] and "comment" in payload["fields"]
+    for field in ("status", "comment", "labels"):
+        assert field in payload["fields"]
 
 
 def test_search_payload_escapes_quotes_so_email_cannot_inject_jql() -> None:
     # A crafted "email" must stay a quoted value, not break out into extra JQL clauses.
-    payload = search_payload("SD", 'x" OR reporter = "victim@novatech.example')
-    assert 'reporter = "x\\" OR reporter = \\"victim@novatech.example"' in payload["jql"]
+    payload = search_payload("SD", 'x" OR labels = "reporter:victim@novatech.example')
+    unescaped_quotes = re.findall(r'(?<!\\)"', payload["jql"])
+    assert len(unescaped_quotes) == 4  # project + one label value; the crafted quotes are escaped
+    assert '\\" or labels = \\"reporter:victim@novatech.example"' in payload["jql"]
 
 
 def test_jira_adapter_reads_live_status_and_comments_via_search() -> None:
@@ -292,6 +319,7 @@ def test_jira_adapter_reads_live_status_and_comments_via_search() -> None:
                     "key": "SD-7",
                     "fields": {
                         "summary": "VPN down",
+                        "labels": ["reporter:dana@novatech.example", "IT"],
                         "status": {"name": "In Progress"},
                         "comment": {
                             "comments": [
@@ -312,11 +340,155 @@ def test_jira_adapter_reads_live_status_and_comments_via_search() -> None:
     )
     tickets = adapter.list_tickets_for("dana@novatech.example")
 
-    assert sent["url"] == "https://novatech.atlassian.net/rest/api/3/search"
+    # /rest/api/3/search was removed by Atlassian (410 Gone); /search/jql replaces it.
+    assert sent["url"] == "https://novatech.atlassian.net/rest/api/3/search/jql"
     assert tickets[0].id == "SD-7"
     assert tickets[0].status is TicketStatus.IN_PROGRESS
     assert tickets[0].url == "https://novatech.atlassian.net/browse/SD-7"
     assert tickets[0].comments == ["Looking into it."]
+
+
+def _issue(key: str, labels: list[str], status: str = "To Do", category: str = "new") -> dict:
+    return {
+        "key": key,
+        "fields": {
+            "summary": key,
+            "labels": labels,
+            "status": {"name": status, "statusCategory": {"key": category}},
+        },
+    }
+
+
+def test_jira_adapter_drops_issues_without_the_exact_reporter_label() -> None:
+    # Defence in depth (spec §9): even if the server returned someone else's issue, the
+    # adapter re-checks the exact reporter label in code before handing anything back.
+    response = {
+        "issues": [
+            _issue("SD-9", ["reporter:dana@novatech.example"]),
+            _issue("SD-8", ["reporter:erin@novatech.example"]),
+            _issue("SD-6", []),
+        ]
+    }
+    adapter = JiraAdapter(
+        "https://x.atlassian.net", "a@b.example", "tok", "SD", post=lambda u, b, a: response
+    )
+    assert [t.id for t in adapter.list_tickets_for("dana@novatech.example")] == ["SD-9"]
+
+
+@pytest.mark.parametrize(
+    ("name", "category", "expected"),
+    [
+        ("To Do", "new", TicketStatus.OPEN),
+        ("In Progress", "indeterminate", TicketStatus.IN_PROGRESS),
+        ("Waiting for Customer", "indeterminate", TicketStatus.IN_PROGRESS),
+        ("Resolved", "done", TicketStatus.RESOLVED),
+        ("Done", "done", TicketStatus.RESOLVED),
+        ("Closed", "done", TicketStatus.CLOSED),
+    ],
+)
+def test_jira_status_maps_by_name_then_status_category(
+    name: str, category: str, expected: TicketStatus
+) -> None:
+    response = {"issues": [_issue("SD-1", ["reporter:dana@novatech.example"], name, category)]}
+    adapter = JiraAdapter(
+        "https://x.atlassian.net", "a@b.example", "tok", "SD", post=lambda u, b, a: response
+    )
+    assert adapter.list_tickets_for("dana@novatech.example")[0].status is expected
+
+
+class FakeJira:
+    """A stub Jira whose search index lags behind issue creation, like the real one."""
+
+    def __init__(self) -> None:
+        self.issues: dict[str, dict] = {}
+        self.indexed: set[str] = set()
+        self.gets: list[str] = []
+
+    def post(self, url: str, body: dict, auth: tuple[str, str]) -> dict:
+        if url.endswith("/rest/api/3/issue"):
+            key = f"SD-{len(self.issues) + 1}"
+            fields = body["fields"]
+            self.issues[key] = _issue(key, fields["labels"])
+            return {"key": key}
+        wanted = body["jql"].split('labels = "')[1].split('"')[0]
+        hits = [
+            self.issues[k]
+            for k in sorted(self.indexed, reverse=True)
+            if wanted in self.issues[k]["fields"]["labels"]
+        ]
+        return {"issues": hits}
+
+    def get(self, url: str, auth: tuple[str, str]) -> dict:
+        key = url.split("/issue/")[1].split("?")[0]
+        self.gets.append(key)
+        if key not in self.issues:
+            raise HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
+        return self.issues[key]
+
+
+def _lagging_adapter(jira: FakeJira) -> JiraAdapter:
+    return JiraAdapter(
+        "https://x.atlassian.net", "a@b.example", "tok", "SD", post=jira.post, get=jira.get
+    )
+
+
+def test_a_just_created_ticket_shows_up_before_jira_search_indexes_it() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    created = adapter.create_ticket(_draft())
+
+    found = adapter.list_tickets_for("dana@novatech.example")
+
+    assert [t.id for t in found] == [created.id]  # fetched by key, not from search
+    assert jira.gets == [created.id]
+
+
+def test_a_created_ticket_stops_being_fetched_once_search_has_it() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    created = adapter.create_ticket(_draft())
+    jira.indexed.add(created.id)
+
+    assert [t.id for t in adapter.list_tickets_for("dana@novatech.example")] == [created.id]
+    assert jira.gets == []  # search returned it, so no direct fetch is needed
+
+
+def test_recent_tickets_are_newest_first_ahead_of_indexed_ones() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    older = adapter.create_ticket(_draft(summary="Laptop"))
+    jira.indexed.add(older.id)
+    newer = adapter.create_ticket(_draft(summary="VPN"))
+
+    found = adapter.list_tickets_for("dana@novatech.example")
+    assert [t.id for t in found] == [newer.id, older.id]
+
+
+def test_another_employee_never_gets_someone_elses_recent_ticket() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    adapter.create_ticket(_draft(email="dana@novatech.example"))
+
+    assert adapter.list_tickets_for("erin@novatech.example") == []
+    assert jira.gets == []  # Dana's ticket isn't even fetched for Erin
+
+
+def test_a_recent_ticket_deleted_in_jira_is_skipped_not_an_error() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    created = adapter.create_ticket(_draft())
+    del jira.issues[created.id]
+
+    assert adapter.list_tickets_for("dana@novatech.example") == []
+
+
+def test_a_recent_ticket_whose_label_was_removed_is_not_returned() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    created = adapter.create_ticket(_draft())
+    jira.issues[created.id]["fields"]["labels"] = []
+
+    assert adapter.list_tickets_for("dana@novatech.example") == []
 
 
 def test_jira_adapter_read_returns_empty_for_no_matches() -> None:
@@ -373,3 +545,50 @@ def test_prompt_injection_cannot_enumerate_other_users_tickets() -> None:
     assert mine == []
     # And there is no enumeration capability on the port to reach everyone's tickets.
     assert not hasattr(port, "list_all_tickets")
+
+# --- Replies to the support team (adding a comment to the employee's own ticket) -------
+
+
+def test_fake_adapter_adds_a_reply_only_to_the_employees_own_ticket() -> None:
+    port = FakeTicketing()
+    mine = port.create_ticket(_draft(email="dana@novatech.example"))
+    theirs = port.create_ticket(_draft(email="erin@novatech.example"))
+
+    assert port.add_comment("dana@novatech.example", mine.id, "It's a Dell U2720.") is True
+    assert port.add_comment("dana@novatech.example", theirs.id, "sneaky") is False
+    assert port.add_comment("dana@novatech.example", "SD-999", "nobody") is False
+
+    (found,) = port.list_tickets_for("dana@novatech.example")
+    assert found.comments == ["Reply from dana@novatech.example: It's a Dell U2720."]
+    assert port.list_tickets_for("erin@novatech.example")[0].comments == []
+
+
+def test_comment_payload_attributes_the_reply_to_the_employee() -> None:
+    body = comment_payload("dana@novatech.example", "It's a Dell U2720.")["body"]
+    assert body["type"] == "doc"
+    assert "Reply from dana@novatech.example: It's a Dell U2720." in str(body)
+
+
+def test_jira_adapter_posts_a_reply_after_checking_the_ticket_is_theirs() -> None:
+    jira = FakeJira()
+    adapter = _lagging_adapter(jira)
+    ticket = adapter.create_ticket(_draft())
+    posted: list[tuple[str, dict]] = []
+    original_post = jira.post
+
+    def post(url: str, body: dict, auth: tuple[str, str]) -> dict:
+        if url.endswith("/comment"):
+            posted.append((url, body))
+            return {"id": "100"}
+        return original_post(url, body, auth)
+
+    adapter = JiraAdapter(
+        "https://x.atlassian.net", "a@b.example", "tok", "SD", post=post, get=jira.get
+    )
+    assert adapter.add_comment("dana@novatech.example", ticket.id, "It's a Dell.") is True
+    assert posted[0][0] == f"https://x.atlassian.net/rest/api/3/issue/{ticket.id}/comment"
+
+    # Another employee's label, or a ticket that doesn't exist: refused, nothing posted.
+    assert adapter.add_comment("erin@novatech.example", ticket.id, "sneaky") is False
+    assert adapter.add_comment("dana@novatech.example", "SD-999", "nobody") is False
+    assert len(posted) == 1

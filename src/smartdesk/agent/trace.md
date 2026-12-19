@@ -1,0 +1,31 @@
+# `trace.py`
+
+## Responsibility
+
+Records what the agent did on one turn — the route it chose and every backend call it made
+— so the API and the Streamlit UI can show a live trace and an audit log.
+
+## Public interface (the seam)
+
+- `TraceEvent` — one step: `at`, `component` (`router`, `assistant_model`, `knowledge_base`,
+  `ticketing`), `action` (`route`, `classify`, `search`, `generate`, `create`, `list`,
+  `comment`), a short `detail`, and `ok` (false when the backend was unavailable).
+- `TraceRecorder(clock=datetime.now)` — collects a turn's events; `drain()` returns and
+  resets them.
+- `traced_deps(deps, recorder) -> AgentDeps` — the same dependencies, each wrapped in a proxy
+  that records the call's outcome and delegates unchanged.
+
+## Why it's shaped this way
+
+Tracing sits at the dependency seam and the graph's conditional edge, so no node had to
+change: a node can't forget to log, and the trace shows exactly the calls that reached a
+backend. Details carry counts, ids and the session email a ticketing call ran as (the
+authorization boundary of spec §9) — never message text or ticket content — so the audit log
+is safe to show on screen. A `ServiceError` is recorded as a failed step and re-raised, so a
+degraded turn still shows which backend was down.
+
+## How it's verified
+
+[`tests/test_trace.py`](../../../tests/test_trace.py) drives `Conversation.send` with offline
+fakes and a fixed clock, checking event order, per-turn reset, the on-behalf email, that no
+message text leaks, and outage marking.

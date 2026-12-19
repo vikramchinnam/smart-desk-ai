@@ -6,6 +6,7 @@ addressable so the T8 read path and tests can inspect them without a network cal
 """
 
 from smartdesk.models import Ticket, TicketDraft, TicketStatus
+from smartdesk.ticketing.port import employee_reply
 
 
 class FakeTicketing:
@@ -43,6 +44,16 @@ class FakeTicketing:
         # order reversed without needing a clock.
         matches.sort(key=lambda t: self._mint_order(t.id), reverse=True)
         return matches
+
+    def add_comment(self, email: str, ticket_id: str, text: str) -> bool:
+        """Append the employee's reply to their own ticket; False if it isn't theirs."""
+        entry = self.created.get(ticket_id)
+        if entry is None or entry[1] != email:
+            return False
+        ticket, reporter = entry
+        comments = [*ticket.comments, employee_reply(email, text)]
+        self.created[ticket_id] = (ticket.model_copy(update={"comments": comments}), reporter)
+        return True
 
     def _mint_order(self, ticket_id: str) -> int:
         """The sequence number encoded in a minted ``<PROJECT>-<n>`` id."""

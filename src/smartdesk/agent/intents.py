@@ -24,6 +24,7 @@ class Intent(StrEnum):
     ANSWER = "answer"  # a knowledge-base question → grounded, cited answer or refusal
     ESCALATE = "escalate"  # raise a support ticket for something we can't answer
     STATUS = "status"  # check the status of tickets the employee has raised
+    REPLY = "reply"  # answer / follow up on a ticket shown earlier (posted as a comment)
     SMALLTALK = "smalltalk"  # greetings, thanks, pleasantries
     OUT_OF_SCOPE = "out_of_scope"  # not IT/HR help desk business
 

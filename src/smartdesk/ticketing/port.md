@@ -8,14 +8,19 @@ backends drop in later (spec §1).
 
 ## Public interface (the seam)
 
-- `TicketingPort` (Protocol) — `create_ticket(draft: TicketDraft) -> Ticket` and
-  `list_tickets_for(email: str) -> list[Ticket]`.
+- `TicketingPort` (Protocol) — `create_ticket(draft: TicketDraft) -> Ticket`,
+  `list_tickets_for(email: str) -> list[Ticket]`, and
+  `add_comment(email: str, ticket_id: str, text: str) -> bool`.
+- `employee_reply(email, text) -> str` — how a reply reads on the ticket:
+  `Reply from <email>: <text>`.
 
 ## Why it's shaped this way
 
-The agent needs exactly two capabilities — a write and a read — so the port exposes exactly
-two. Nothing the agent (or an injected prompt) can reach lets it do more than create a
-ticket from a validated draft or read back **one asserted email's** tickets. The read
+The agent needs exactly three capabilities, so the port exposes exactly three: create a
+ticket from a validated draft, read back **one asserted email's** tickets, and add that
+employee's reply to **one of their own** tickets. `add_comment` checks ownership in code
+and returns False, writing nothing, for a ticket that is missing or someone else's (without
+saying which). The read
 (`list_tickets_for`, spec §7.3) is the in-code authorization boundary from spec §9: it is
 filtered by exact reporter email, and there is no `list_all` / enumeration operation on the
 port, so no prompt can widen the scope beyond the asserted email.

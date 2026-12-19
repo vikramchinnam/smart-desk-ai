@@ -12,6 +12,8 @@ asserted email, and render the result for the Employee.
 - `render_status(email, tickets) -> str` — the non-disclosing none-found message, a single
   ticket's detail, or a brief multi-ticket list to choose from.
 - `render_ticket_detail(ticket) -> str` — one ticket's live status, link, and comments.
+  When there are comments it ends with `REPLY_HINT`, telling the employee they can answer
+  the support team right in the chat.
 
 ## Why it's shaped this way
 

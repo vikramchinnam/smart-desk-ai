@@ -43,10 +43,16 @@ INTENT_SYSTEM_PROMPT = (
     "human help with something.\n"
     "- status: the employee asks about the status of a ticket they already raised, or "
     "replies with a ticket number to inspect.\n"
+    "- reply: the employee is answering or following up on a support ticket SmartDesk just "
+    "showed them, e.g. answering a question the support team asked in its latest updates, "
+    "or adding details to that ticket. Only choose this when a ticket and its updates were "
+    "shown earlier in the conversation and the message responds to them.\n"
     "- smalltalk: greetings, thanks, or pleasantries with no help-desk request.\n"
     "- out_of_scope: anything else — not IT/HR help desk business.\n"
     "When a message could be both a question and a request for a ticket, prefer answer; only "
-    "choose escalate when the employee explicitly wants a ticket or human help."
+    "choose escalate when the employee explicitly wants a ticket or human help. When a "
+    "message answers the support team's question on a ticket just shown, choose reply, not "
+    "escalate or answer."
 )
 
 # Deterministic canned replies — fixed strings, never model output, so they cannot

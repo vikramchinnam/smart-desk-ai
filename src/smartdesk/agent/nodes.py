@@ -60,7 +60,20 @@ class AwaitingEmail(BaseModel):
     flow: Literal["status", "escalate"]
 
 
-Pending = Confirmation | Selection | AwaitingEmail
+class TicketOffer(BaseModel):
+    """Pending offer: SmartDesk refused ``question`` and offered to raise a ticket for it."""
+
+    question: str
+
+
+class ReplyConfirmation(BaseModel):
+    """Pending HITL decision: the employee's reply to the support team, awaiting yes/no."""
+
+    ticket_id: str
+    text: str
+
+
+Pending = Confirmation | Selection | AwaitingEmail | TicketOffer | ReplyConfirmation
 
 
 class ConversationState(TypedDict, total=False):
@@ -76,6 +89,7 @@ class ConversationState(TypedDict, total=False):
     history: list[tuple[str, str]]
     last_question: str | None
     draft_issue: str | None
+    ticket_in_view: str | None
     next_node: str
     reply: str
     citations: list[Citation]
@@ -92,9 +106,15 @@ class AgentDeps:
     classifier: IntentClassifier
 
 
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
-_YES = {"yes", "y", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "create", "go", "please"}
-_NO = {"no", "n", "nope", "nah", "cancel", "stop", "don't", "dont", "nevermind"}
+# The domain is dot-separated labels, so a sentence's full stop is never part of the email.
+_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# "reply to SD-6: it's a Dell" (also "reply SD-6 - ..."): an explicit reply to one ticket.
+_REPLY_TO_RE = re.compile(
+    r"^\s*reply(?:\s+to)?\s+([A-Za-z][A-Za-z0-9]*-\d+)\s*[:,-]?\s*(.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_YES = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "create", "go", "please"}
+_NO = {"no", "nope", "nah", "cancel", "stop", "don't", "dont", "nevermind"}
 
 
 def _extract_email(text: str) -> str | None:
@@ -103,18 +123,55 @@ def _extract_email(text: str) -> str | None:
     return match.group(0) if match else None
 
 
-def _norm(text: str) -> str:
-    return text.strip().lower().strip(".!?,")
+# Words that may accompany a yes without changing it ("yes, go ahead and create it please"),
+# including giving an email with it ("yes, my email is dana@x.com").
+_AGREEMENT = {
+    "ahead", "do", "it", "that", "this", "one", "raise", "open", "file", "log", "submit",
+    "send", "a", "the", "ticket", "reply", "for", "me", "then", "thanks", "thank", "you",
+    "right", "correct", "sounds", "good", "great", "fine", "perfect", "absolutely",
+    "definitely", "and", "now", "just", "so", "alright", "cool", "works", "of", "course",
+    "i", "i'd", "id", "would", "like", "love", "that's", "thats", "let's", "lets", "it's",
+    "its", "i'm", "im", "my", "email", "is", "here",
+}  # fmt: skip
+# Phrases that read as agreement even though they contain a no-word.
+_AGREEING_PHRASES = re.compile(r"\bno (?:problem|worries)\b|\bn/a\b")
+# Words with inner apostrophes ("that's"), so quotes around a word ("'yes'") don't stick.
+_WORD_RE = re.compile(r"[a-z]+(?:'[a-z]+)*")
+
+
+def _words(text: str) -> list[str]:
+    """The lower-cased words of ``text``, ignoring punctuation and any email address.
+
+    "No problem" / "no worries" / "N/A" become "fine", so they never read as a refusal.
+    """
+    text = _AGREEING_PHRASES.sub(" fine ", _EMAIL_RE.sub(" ", text.lower()))
+    return _WORD_RE.findall(text)
 
 
 def _is_yes(text: str) -> bool:
-    n = _norm(text)
-    return bool(n) and (n in _YES or n.split()[0] in _YES)
+    """An explicit agreement: a yes-word, and nothing but agreement words around it.
+
+    "Yes, go ahead" and "please do" agree; "please raise a ticket, my laptop won't boot" or
+    "please change the summary" do not — they say something new, so they must never confirm
+    a pending action (HITL) or stand in for an earlier question. A lone "y" also agrees.
+    """
+    words = _words(text)
+    if words == ["y"]:
+        return True
+    return any(w in _YES for w in words) and all(w in _YES or w in _AGREEMENT for w in words)
 
 
 def _is_no(text: str) -> bool:
-    n = _norm(text)
-    return bool(n) and (n in _NO or n.split()[0] in _NO)
+    """A refusal: the message opens with a no-word ("no", "no, thanks", "cancel that"),
+    or is a lone "n"."""
+    words = _words(text)
+    return words == ["n"] or (bool(words) and words[0] in _NO)
+
+
+def _is_email_reply(text: str) -> bool:
+    """A short reply that is essentially just an email ("dana@x.com", "it's dana@x.com")."""
+    email = _extract_email(text)
+    return email is not None and len(text.replace(email, " ").split()) <= 3
 
 
 def _summarize(issue: str, limit: int = 80) -> str:
@@ -149,6 +206,11 @@ def _parse_choice(message: str, tickets: list[Ticket]) -> Ticket | None:
     return None
 
 
+def _not_your_ticket(ticket_id: str) -> str:
+    """Refusal for a ticket that is missing or someone else's, without saying which."""
+    return f"I couldn't find {ticket_id} among your tickets, so I can't reply to it."
+
+
 class AgentNodes:
     """The graph's nodes, bound to one set of injected dependencies.
 
@@ -174,11 +236,26 @@ class AgentNodes:
         pending = state.get("pending")
         if isinstance(pending, Confirmation):
             out["next_node"] = "confirm"
+        elif isinstance(pending, ReplyConfirmation):
+            out["next_node"] = "confirm_reply"
         elif isinstance(pending, Selection):
             out["next_node"] = "select"
         elif isinstance(pending, AwaitingEmail):
             out["next_node"] = pending.flow
+        elif isinstance(pending, TicketOffer) and (_is_yes(message) or _is_email_reply(message)):
+            # Accepting the offer that came with a refusal: escalate the refused question.
+            out["next_node"] = "escalate"
+            out["draft_issue"] = pending.question
+            out["pending"] = None
+        elif isinstance(pending, TicketOffer) and _is_no(message):
+            out["next_node"] = "decline_offer"
+            out["pending"] = None
         else:
+            # Any other reply (including ignoring an offer) is a fresh turn.
+            out["pending"] = None
+            if _REPLY_TO_RE.match(message):
+                out["next_node"] = "reply"  # explicit, so no need to ask the classifier
+                return out
             intent = self._deps.classifier.classify(message, state.get("history", []))
             out["next_node"] = intent.value
             if intent == Intent.ANSWER:
@@ -194,8 +271,19 @@ class AgentNodes:
 
     def answer(self, state: ConversationState) -> ConversationState:
         """Grounded, cited answer from the knowledge base, or a refusal that offers a ticket."""
-        result = answer_question(state["user_message"], self._deps.retriever, self._deps.answerer)
-        return {"reply": result.answer, "citations": result.citations, "pending": None}
+        question = state["user_message"]
+        result = answer_question(question, self._deps.retriever, self._deps.answerer)
+        # A refusal ends by offering a ticket; remember the question so a "yes" can accept it.
+        pending = None if result.answered else TicketOffer(question=question)
+        return {"reply": result.answer, "citations": result.citations, "pending": pending}
+
+    def decline_offer(self, state: ConversationState) -> ConversationState:
+        """The employee turned down the ticket offered with a refusal."""
+        return {
+            "reply": "No problem — I won't raise a ticket. Let me know if there's anything "
+            "else I can help with.",
+            "citations": [],
+        }
 
     def escalate(self, state: ConversationState) -> ConversationState:
         """Draft a ticket and ask for confirmation, requesting the email first if unknown."""
@@ -260,7 +348,14 @@ class AgentNodes:
             }
         tickets = lookup_tickets(email, self._deps.port)
         pending: Pending | None = Selection(tickets=tickets) if len(tickets) > 1 else None
-        return {"pending": pending, "reply": render_status(email, tickets), "citations": []}
+        # A single ticket is now "in view": a following reply to support goes on it.
+        in_view = tickets[0].id if len(tickets) == 1 else None
+        return {
+            "pending": pending,
+            "ticket_in_view": in_view,
+            "reply": render_status(email, tickets),
+            "citations": [],
+        }
 
     def select(self, state: ConversationState) -> ConversationState:
         """Open the ticket the employee picked from a multi-ticket list."""
@@ -272,7 +367,62 @@ class AgentNodes:
                 "reply": "Please reply with the number of the ticket you'd like to see "
                 f"(1–{len(pending.tickets)}).",
             }
-        return {"pending": None, "reply": "Here's that ticket:\n" + render_ticket_detail(chosen)}
+        return {
+            "pending": None,
+            "ticket_in_view": chosen.id,
+            "reply": "Here's that ticket:\n" + render_ticket_detail(chosen),
+        }
+
+    # -- replying to the support team on a ticket -------------------------------------------
+
+    def reply(self, state: ConversationState) -> ConversationState:
+        """Draft the employee's reply to one of their tickets and ask for confirmation.
+
+        The ticket is the one named explicitly ("reply to SD-6: ..."), else the one just
+        shown. It must be one of the employee's own tickets, checked through the same
+        reporter-scoped read as status (spec §9).
+        """
+        message = state["user_message"]
+        explicit = _REPLY_TO_RE.match(message)
+        if explicit:
+            ticket_id: str | None = explicit.group(1).upper()
+            text = explicit.group(2).strip()
+        else:
+            ticket_id, text = state.get("ticket_in_view"), message.strip()
+        email = state.get("email")
+        if not email or not ticket_id or not text:
+            return {
+                "pending": None,
+                "reply": "Which ticket would you like to reply to? Ask me for your ticket "
+                'status first, or say "reply to SD-6: your message".',
+                "citations": [],
+            }
+        if ticket_id not in {t.id for t in lookup_tickets(email, self._deps.port)}:
+            return {"pending": None, "reply": _not_your_ticket(ticket_id), "citations": []}
+        return {
+            "pending": ReplyConfirmation(ticket_id=ticket_id, text=text),
+            "reply": f'I\'ll add this reply to {ticket_id}:\n  "{text}"\n\n'
+            "Send it to the support team? (yes/no)",
+            "citations": [],
+        }
+
+    def confirm_reply(self, state: ConversationState) -> ConversationState:
+        """Post the drafted reply only on an explicit yes (HITL, like ticket creation)."""
+        pending = state.get("pending")
+        assert isinstance(pending, ReplyConfirmation)
+        message = state["user_message"]
+        email = state.get("email")
+        if _is_yes(message) and email:
+            if not self._deps.port.add_comment(email, pending.ticket_id, pending.text):
+                return {"pending": None, "reply": _not_your_ticket(pending.ticket_id)}
+            return {
+                "pending": None,
+                "reply": f"Sent — I've added your reply to {pending.ticket_id}. The support "
+                "team will see it on the ticket.",
+            }
+        if _is_no(message):
+            return {"pending": None, "reply": "No problem — I won't send that reply."}
+        return {"reply": "Just to confirm: shall I send that reply? Please reply yes or no."}
 
     # -- graceful non-business replies (deterministic, never model output) ------------------
 

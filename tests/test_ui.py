@@ -6,12 +6,14 @@ factored out of :func:`smartdesk.ui.streamlit_app.run` so it can be checked dire
 executes the script without a browser.
 """
 
+from datetime import datetime
 from pathlib import Path
 
 import httpx
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from smartdesk.agent.trace import Component, TraceEvent
 from smartdesk.models import Citation
 from smartdesk.ui import streamlit_app
 
@@ -136,3 +138,141 @@ def test_app_threads_session_id_and_renders_reply_with_sources(
     rendered = " ".join(block.value for block in at.markdown)
     assert "Install the VPN client." in rendered
     assert "VPN Setup" in rendered  # citation surfaced in the Sources block
+
+
+# -- console layout: header, live trace, audit log --------------------------------------
+
+
+def _event(component: Component, action: str, detail: str, *, ok: bool = True) -> TraceEvent:
+    at = datetime(2026, 12, 19, 8, 6, 16)
+    return TraceEvent(at=at, component=component, action=action, detail=detail, ok=ok)
+
+
+def test_flow_label_names_the_flow_and_is_ready_before_the_first_turn() -> None:
+    assert streamlit_app.flow_label(None) == "Ready"
+    assert streamlit_app.flow_label("confirm") == "Escalation"
+    assert streamlit_app.flow_label("select") == "Ticket status"
+
+
+def test_trace_steps_describe_a_grounded_answer_turn() -> None:
+    trace = [
+        _event("assistant_model", "classify", "intent=answer"),
+        _event("router", "route", "answer"),
+        _event("knowledge_base", "search", "hits=3  top=0.82"),
+        _event("assistant_model", "generate", "passages=3"),
+    ]
+    steps = streamlit_app.trace_steps(trace, [Citation(doc_id="it-vpn", title="VPN Setup")])
+
+    assert [s.name for s in steps] == [
+        "Intent classifier",
+        "SmartDesk router",
+        "Knowledge base",
+        "Answer model",
+        "Reply",
+    ]
+    assert steps[2].detail == "3 passage(s) · top score 0.82"
+    assert steps[-1].detail == "Grounded answer · 1 source(s)"
+    assert steps[1].routing and not steps[2].routing  # deciders are drawn dashed
+
+
+def test_trace_steps_show_who_a_ticket_was_created_for_and_mark_outages() -> None:
+    created = streamlit_app.trace_steps(
+        [_event("ticketing", "create", "SD-4  on_behalf=dana@novatech.example")], []
+    )
+    assert created[0].detail == "Created SD-4, as dana@novatech.example"
+
+    down = streamlit_app.trace_steps(
+        [_event("ticketing", "create", "unavailable  on_behalf=dana@x.example", ok=False)], []
+    )
+    assert not down[0].ok
+    assert down[-1].detail.startswith("Degraded")
+
+
+def test_trace_steps_flag_a_knowledge_base_miss() -> None:
+    steps = streamlit_app.trace_steps([_event("knowledge_base", "search", "hits=0")], [])
+    assert steps[0].detail == "No matching passages"
+    assert steps[-1].detail == "Not in the knowledge base: ticket offered"
+
+
+def test_audit_rows_are_timestamped_and_mark_failures() -> None:
+    rows = streamlit_app.audit_rows(
+        [
+            _event("ticketing", "list", "tickets=2  on_behalf=dana@x.example"),
+            _event("assistant_model", "generate", "unavailable", ok=False),
+        ]
+    )
+    assert rows == [
+        ("08:06:16", "tickets", "list", "tickets=2  on_behalf=dana@x.example"),
+        ("08:06:16", "model", "generate!", "unavailable"),
+    ]
+
+
+def test_initials_from_email() -> None:
+    assert streamlit_app.initials("dana.lee@novatech.example") == "DL"
+    assert streamlit_app.initials("sam@novatech.example") == "SA"
+    assert streamlit_app.initials(None) == "?"
+
+
+def test_header_and_cards_escape_untrusted_text() -> None:
+    header = streamlit_app.header_html(
+        datetime(2026, 12, 19, 8, 6), "answer", datetime(2026, 12, 19, 8, 5), "<b>x</b>@y.example"
+    )
+    assert "8:05 AM · Knowledge answer" in header
+    assert "Sat, Dec 19 · 8:06 AM" in header
+    assert "<b>x</b>" not in header
+
+    audit = streamlit_app.audit_html([_event("ticketing", "comment", "<script>")])
+    assert "<script>" not in audit
+
+
+def test_app_fills_the_trace_and_audit_panels_from_the_backend_trace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_post(url: str, json: dict, timeout: float) -> httpx.Response:  # noqa: A002
+        return httpx.Response(
+            200,
+            json={
+                "session_id": "sess-1",
+                "reply": "You have 1 ticket.",
+                "citations": [],
+                "email": "dana@novatech.example",
+                "route": "status",
+                "trace": [
+                    {
+                        "at": "2026-12-19T08:06:16",
+                        "component": "router",
+                        "action": "route",
+                        "detail": "status",
+                        "ok": True,
+                    },
+                    {
+                        "at": "2026-12-19T08:06:17",
+                        "component": "ticketing",
+                        "action": "list",
+                        "detail": "tickets=1  on_behalf=dana@novatech.example",
+                        "ok": True,
+                    },
+                ],
+            },
+            request=httpx.Request("POST", url),
+        )
+
+    monkeypatch.setattr(streamlit_app.httpx, "post", fake_post)
+    at = AppTest.from_file(_APP, default_timeout=15).run()
+    at.chat_input[0].set_value("my tickets please, dana@novatech.example").run()
+
+    assert not at.exception
+    assert at.session_state.route == "status"
+    assert [s.name for s in at.session_state.steps] == ["SmartDesk router", "Ticketing", "Reply"]
+    assert len(at.session_state.audit) == 2
+
+
+def test_as_markdown_keeps_single_line_breaks() -> None:
+    assert streamlit_app.as_markdown("Reporter: a\nSummary: b") == "Reporter: a  \nSummary: b"
+
+
+def test_trace_steps_show_a_refused_ticket_reply_as_refused() -> None:
+    steps = streamlit_app.trace_steps(
+        [_event("ticketing", "comment", "SD-1 refused  on_behalf=a@x.example")], []
+    )
+    assert steps[0].detail == "Reply to SD-1 refused, as a@x.example"
