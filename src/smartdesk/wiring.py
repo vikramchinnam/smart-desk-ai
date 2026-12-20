@@ -11,7 +11,7 @@ AgentDeps`); tests inject fakes and never reach this module.
 
 from typing import Literal
 
-from smartdesk.agent.answer import OpenAIAnswerer, Retriever
+from smartdesk.agent.answer import OpenAIAnswerer
 from smartdesk.agent.conversation import Conversation
 from smartdesk.agent.intents import OpenAIIntentClassifier
 from smartdesk.agent.nodes import AgentDeps
@@ -22,6 +22,7 @@ from smartdesk.models import ChunkMetadata
 from smartdesk.retrieval.dense import DenseRetriever
 from smartdesk.retrieval.hybrid import HybridRetriever
 from smartdesk.retrieval.sparse import SparseRetriever
+from smartdesk.retrieval.switch import SwitchableRetriever
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ticketing.fake_adapter import FakeTicketing
 from smartdesk.ticketing.jira_adapter import JiraAdapter
@@ -49,11 +50,11 @@ def build_retriever(
     mode: Literal["hybrid", "dense"],
     dense: DenseRetriever,
     corpus: list[tuple[str, ChunkMetadata]],
-) -> Retriever:
-    """The live app's retriever: the hybrid (dense + BM25 over ``corpus``) or dense alone."""
-    if mode == "dense":
-        return dense
-    return HybridRetriever(dense, SparseRetriever(corpus))
+) -> SwitchableRetriever:
+    """The live app's retriever: switchable per turn between dense, BM25 (over ``corpus``),
+    hybrid and compare, starting in ``mode`` (the ``RETRIEVER`` setting)."""
+    sparse = SparseRetriever(corpus)
+    return SwitchableRetriever(dense, sparse, HybridRetriever(dense, sparse), mode=mode)
 
 
 def build_conversation(settings: Settings) -> Conversation:

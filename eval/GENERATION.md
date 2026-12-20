@@ -93,3 +93,11 @@ answered and scored, 1 refused** (it-03 — see below). Raw run in
   a repeat may shift the third decimal. The counts above (36 scored / 1 refused) are exact.
 - Re-run on another tier with `smartdesk eval generation --retriever {dense,sparse,rerank}`
   to compare; each run appends to the versioned log rather than overwriting it.
+
+## Note 2026-12-20 — expanded knowledge base
+
+The Ragas run above was recorded on the original 37 answerable questions and was not
+re-run after three HR policies and eight gold questions were added (see the update in
+eval/BASELINE.md). In a live answer-or-refuse check on the expanded set, 44 of 45
+answerable questions were answered (the miss is it-03, as above) and all 13 unanswerable
+questions were refused.

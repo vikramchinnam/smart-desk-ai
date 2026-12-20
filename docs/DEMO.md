@@ -9,6 +9,14 @@ recording of scripts that already exist.
 The full architecture diagram these slices highlight against lives in the
 [README](../README.md#architecture).
 
+> **Note (2026-12-20):** the eval figures in the T5–T12 sections were recorded on the
+> original 50-question gold set and 59-chunk index. The knowledge base has since grown to 23
+> documents / 80 chunks (work-from-home, expense reimbursement and performance review
+> policies) and the gold set to 58 questions (45 answerable + 13 negatives); current results
+> are in the dated update sections of `eval/BASELINE.md`, `eval/THRESHOLD.md` and
+> `eval/GENERATION.md`. Annotated screenshots of the three flows are in
+> [`SCREENSHOTS.md`](SCREENSHOTS.md).
+
 ## Setup (once)
 
 Runs end to end with **no Jira account** — `TICKETING_BACKEND=fake` uses the in-memory
@@ -140,7 +148,7 @@ ChromaDB.
 **Run it:**
 
 ```bash
-uv run smartdesk ingest          # -> Indexed 59 chunks from 'kb' into './.chroma'.
+uv run smartdesk ingest          # -> Indexed 80 chunks from 'kb' into './.chroma'.
 ```
 
 Inspecting the index shows the router's fingerprint — the same corpus cut four different ways:
@@ -159,7 +167,7 @@ flowchart LR
     KB["kb/ files<br/>md · json · pdf"]:::on --> PARSE["parse<br/>(pymupdf for PDF)"]:::on
     PARSE --> CHUNK["type-aware<br/>chunk router"]:::on
     CHUNK --> EMB["OpenAI embeddings"]:::on
-    EMB --> CHROMA[("ChromaDB index<br/>59 chunks")]:::on
+    EMB --> CHROMA[("ChromaDB index<br/>80 chunks")]:::on
     classDef on fill:#1f6f3f,stroke:#0b3d22,color:#fff;
     classDef off fill:#eee,stroke:#bbb,color:#888;
 ```
@@ -547,7 +555,7 @@ the UI wait until the backend is ready.
 docker compose up --build -d            # reads OPENAI_API_KEY from .env; ticketing=fake by default
 docker compose logs api
 # -> [entrypoint] no index at /data/chroma — building it from kb/ (first run)…
-# -> Indexed 59 chunks from 'kb' into '/data/chroma'.
+# -> Indexed 80 chunks from 'kb' into '/data/chroma'.
 # -> Uvicorn running on http://0.0.0.0:8000
 
 curl -s localhost:8000/health           # -> {"status":"ok"}

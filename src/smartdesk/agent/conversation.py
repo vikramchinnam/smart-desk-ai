@@ -11,6 +11,8 @@ This is the seam the CLI (``smartdesk chat``) and the tests drive; the FastAPI b
 very same object (spec §3).
 """
 
+from collections.abc import Callable
+
 from pydantic import BaseModel
 
 from smartdesk.agent.graph import build_graph
@@ -38,6 +40,7 @@ class Conversation:
 
     def __init__(self, deps: AgentDeps, recorder: TraceRecorder | None = None) -> None:
         self._recorder = recorder or TraceRecorder()
+        self._retriever = deps.retriever
         self._graph = build_graph(traced_deps(deps, self._recorder), self._recorder)
         self._email: str | None = None
         self._pending: Pending | None = None
@@ -51,8 +54,36 @@ class Conversation:
         """The email established this session, if any (self-asserted; spec §9)."""
         return self._email
 
-    def send(self, message: str) -> Reply:
-        """Advance the conversation by one turn and return SmartDesk's reply."""
+    def send(
+        self,
+        message: str,
+        on_event: Callable[[TraceEvent], None] | None = None,
+        *,
+        search_mode: str | None = None,
+    ) -> Reply:
+        """Advance the conversation by one turn and return SmartDesk's reply.
+
+        ``on_event``, if given, receives each trace event as it is recorded during the turn,
+        so a client can show the steps live; the full trace is also on the returned reply.
+        ``search_mode`` (dense, bm25, hybrid or compare) sets how this turn and the following
+        ones search the knowledge base; ``None`` keeps the current mode.
+
+        Raises:
+            ValueError: if ``search_mode`` is unknown, or this conversation's retriever has a
+                fixed mode (it is not a :class:`~smartdesk.retrieval.switch.SwitchableRetriever`).
+        """
+        if search_mode is not None:
+            use = getattr(self._retriever, "use", None)
+            if use is None:
+                raise ValueError("This conversation's retriever has a fixed search mode.")
+            use(search_mode)
+        self._recorder.listen(on_event)
+        try:
+            return self._send(message)
+        finally:
+            self._recorder.listen(None)
+
+    def _send(self, message: str) -> Reply:
         state: ConversationState = {
             "user_message": message,
             "email": self._email,

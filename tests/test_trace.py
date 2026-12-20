@@ -172,3 +172,62 @@ def test_a_hybrid_search_that_keeps_the_dense_order_says_so() -> None:
 def test_a_dense_only_search_is_labelled_dense() -> None:
     detail = _search_detail(_ModedRetriever("dense", [_hit("a", rank=1, dense_rank=None)]))
     assert detail == "hits=1  top=0.50  mode=dense"
+
+
+def test_send_hands_each_event_to_a_listener_as_it_is_recorded() -> None:
+    convo = _conversation(Intent.ANSWER, Intent.SMALLTALK)
+    live: list[tuple[str, str]] = []
+
+    reply = convo.send(
+        "how do I set up the VPN?", on_event=lambda e: live.append((e.component, e.action))
+    )
+
+    # The listener saw every step, in order, before send returned the full trace.
+    assert live == [(e.component, e.action) for e in reply.trace]
+    convo.send("hello again")  # a later turn without a listener doesn't call the old one
+    assert len(live) == len(reply.trace)
+
+
+def test_a_bm25_only_search_is_labelled_bm25() -> None:
+    detail = _search_detail(_ModedRetriever("bm25", [_hit("a", rank=1, dense_rank=4)]))
+    assert detail == "hits=1  top=0.50  mode=bm25"
+
+
+def test_a_compare_search_records_both_top_lists() -> None:
+    retriever = _ModedRetriever("compare", [_hit("b", rank=1, dense_rank=2), _hit("a", 2, 1)])
+    retriever.compared = [_hit("a", 1, 1), _hit("b", 2, 2)]  # type: ignore[attr-defined]
+    detail = _search_detail(retriever)
+    assert detail == (
+        "hits=2  top=0.50  mode=compare  bm25_up=1  bm25_down=1  lift=b:2>1  drop=a:1>2"
+        "  dense_top=a,b  hybrid_top=b,a"
+    )
+
+
+class _SwitchRecorder(_Retriever):
+    def __init__(self) -> None:
+        self.modes: list[str] = []
+
+    def use(self, mode: str) -> None:
+        self.modes.append(mode)
+
+
+def test_send_with_a_search_mode_switches_the_retriever_before_the_turn() -> None:
+    retriever = _SwitchRecorder()
+    deps = AgentDeps(
+        retriever=retriever,
+        answerer=_Answerer(),
+        port=FakeTicketing(),
+        email_map=EmailTicketMap(":memory:"),
+        classifier=_Classifier(Intent.ANSWER, Intent.ANSWER),
+    )
+    convo = Conversation(deps)
+    convo.send("q?", search_mode="bm25")
+    convo.send("q?")  # no mode: keep the current one
+    assert retriever.modes == ["bm25"]
+
+
+def test_send_with_a_search_mode_on_a_fixed_retriever_is_refused() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="fixed search mode"):
+        _conversation(Intent.ANSWER).send("q?", search_mode="dense")

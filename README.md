@@ -16,7 +16,9 @@ capability. Those capabilities depend only on narrow seams — a `Retriever`, an
 a `TicketingPort` — so the production adapters (OpenAI, ChromaDB, Jira) are wired in one
 place ([`wiring.py`](src/smartdesk/wiring.py)) and swapped for fakes in tests. Every OpenAI
 and Jira call is wrapped by [`resilience`](src/smartdesk/resilience.py) for retry + graceful
-degradation.
+degradation. Every turn is traced: a recorder logs the route and each backend call, and the
+backend streams those events to the console as they happen (`POST /chat/stream`), so the
+live trace and audit log fill in step by step.
 
 ```mermaid
 flowchart TB
@@ -24,9 +26,11 @@ flowchart TB
         CLI["CLI<br/>ask · escalate · status · chat"]
         UI["Streamlit UI"]
     end
-    UI -->|"HTTP POST /chat"| API["FastAPI backend<br/>session registry"]
+    UI -->|"POST /chat/stream<br/>(NDJSON: trace events, then the reply)"| API["FastAPI backend<br/>session registry · /chat · /chat/stream"]
     API --> CONV
     CLI --> CONV["Conversation<br/>session memory"]
+    CONV --> TRACE["TraceRecorder<br/>route + every backend call"]
+    TRACE -.->|"each event as it is recorded"| API
 
     CONV --> GRAPH{{"LangGraph<br/>ingest → route"}}
     GRAPH -->|smalltalk / out_of_scope| CANNED["canned reply<br/>(never the model)"]
@@ -35,7 +39,7 @@ flowchart TB
     GRAPH -->|status / select| ST["status<br/>reporter-scoped read"]
     GRAPH --> CLASS["OpenAI intent classifier"]
 
-    ANS --> RET["Hybrid retriever<br/>dense + BM25 (RRF)"]
+    ANS --> RET["SwitchableRetriever (per session)<br/>dense · BM25 · hybrid RRF (default) · compare"]
     ANS --> LLM["OpenAI answerer"]
     RET --> EMB["OpenAI embeddings"]
     RET --> CHROMA[("ChromaDB index")]
@@ -81,8 +85,8 @@ uv run mypy src            # type-check
 ## Knowledge base & RAG
 
 The NovaTech knowledge base lives in [`kb/`](kb/), spanning the IT, HR, Onboarding, and
-Payroll domains in mixed formats, each document carrying `doc_id`, `title`, `domain`, and
-`doc_type` so every retrieved chunk is citable:
+Payroll domains in mixed formats (23 documents, 80 chunks once ingested), each document
+carrying `doc_id`, `title`, `domain`, and `doc_type` so every retrieved chunk is citable:
 
 - **Markdown** — prose policies, step-by-step procedures, and tables (`---` front-matter).
 - **JSON Q&A** — `faq` files; the HR set is reshaped to NovaTech from a public dataset
@@ -114,7 +118,7 @@ Grounding is gated twice: a retrieval-score threshold and the model's own self-a
 ## Evaluation
 
 Retrieval quality is measured against a doc-level-labelled gold set
-([`eval/gold_set.json`](eval/gold_set.json) — 50 questions, 37 answerable plus 13
+([`eval/gold_set.json`](eval/gold_set.json) — 58 questions, 45 answerable plus 13
 deliberately unanswerable negatives):
 
 ```bash
@@ -210,6 +214,9 @@ The page is laid out as a console: the chat on the left; on the right a **Live t
 last turn (the route chosen, then each backend call: intent classifier, knowledge-base search,
 answer model, ticketing) and a running **Audit log** of every backend call this session, with
 the email each ticketing call ran as. A header shows the current flow and the session's email.
+A **Knowledge-base search** selector above the trace picks how each turn searches: **Dense**
+(meaning only), **BM25** (keywords only), **Hybrid** (both fused, the default) or **Compare**
+(answers with hybrid and adds a trace step listing dense alone's ranking beside the hybrid's).
 
 ```bash
 uv run smartdesk serve                                   # FastAPI backend on :8000
@@ -221,11 +228,17 @@ The backend ([`src/smartdesk/api/main.py`](src/smartdesk/api/main.py)) wraps the
 business logic, only a session registry and HTTP schemas:
 
 - `GET /health` — liveness probe.
-- `POST /chat` — `{"message": "...", "session_id": "..."}` → `{"session_id", "reply",
+- `POST /chat` — `{"message": "...", "session_id": "...", "search_mode": "..."}` → `{"session_id", "reply",
   "citations", "email", "route", "trace"}` (`route` is the flow the turn took; `trace` lists
-  its steps, see [`trace.py`](src/smartdesk/agent/trace.py)). Omit `session_id` to start a session; echo the returned id on every
+  its steps, see [`trace.py`](src/smartdesk/agent/trace.py)).
+- `POST /chat/stream` — the same request, but the turn streams as newline-delimited JSON: one
+  `{"type": "event", "event": …}` line per trace step the moment it happens, then a final
+  `{"type": "reply", …}` line with the `/chat` fields. The Streamlit UI uses this to fill in
+  the live trace step by step. Omit `session_id` to start a session; echo the returned id on every
   following turn so session memory (identity, pending confirmation, ticket selection) carries
-  forward. Interactive API docs are served at `/docs`.
+  forward. `search_mode` (`dense` | `bm25` | `hybrid` | `compare`) is optional: it sets how
+  this turn and the session's later turns search the knowledge base. Interactive API docs are
+  served at `/docs`.
 
 Because a `Conversation` holds live, intentionally-unserialised domain state across turns (an
 in-flight draft awaiting confirmation, a multi-ticket selection), the backend keeps each
@@ -284,6 +297,8 @@ External calls fail, so SmartDesk is built to degrade rather than crash (spec §
 (KB answer with citations, escalation with human-in-the-loop, and status lookup) via both
 the CLI and the web UI — the script for the demo recording, runnable end to end with the
 fake ticketing backend and no Jira account.
+[`docs/SCREENSHOTS.md`](docs/SCREENSHOTS.md) shows all three flows (plus out-of-scope handling
+and hybrid search) as annotated screenshots of the console running against live Jira.
 
 ## Configuration
 
@@ -291,9 +306,11 @@ All secrets are read from environment variables (or a local `.env`); nothing is 
 `smartdesk check` fails fast with a clear message listing any missing required keys, and
 reports the active model and ticketing backend. `TICKETING_BACKEND` (`jira` | `fake`,
 default `jira`) selects the ticketing adapter; the `JIRA_*` keys are required only for the
-`jira` backend. `RETRIEVER` (`hybrid` | `dense`, default `hybrid`) picks the knowledge-base
-retriever: `dense` turns BM25 off so you can compare. In hybrid mode the live trace shows a
-"BM25 keyword match" step saying what BM25 moved up or down versus dense alone. BM25-only
-isn't allowed in the live app, because its scores aren't on the 0–1 scale the answer/refuse
-cut-off reads. Compare it with `smartdesk eval retrieval --retriever sparse`.
+`jira` backend. `RETRIEVER` (`hybrid` | `dense`, default `hybrid`) sets the search mode a new
+session starts in; the console's selector (or `/chat`'s `search_mode`) switches it per turn,
+including to BM25-only and Compare. In hybrid mode the live trace shows a "BM25 keyword
+match" step saying what BM25 moved up or down versus dense alone. BM25-only ranks by keywords
+but still scores each passage by its dense similarity, because BM25 scores aren't on the 0–1
+scale the answer/refuse cut-off reads (see
+[`switch.py`](src/smartdesk/retrieval/switch.py)).
 See [`.env.example`](.env.example) for the full list.

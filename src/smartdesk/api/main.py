@@ -20,20 +20,29 @@ module-level :data:`app` wires the production factory lazily, so importing this 
 ``uvicorn`` and the Streamlit client do) never requires configuration to be present.
 """
 
+import json
+import logging
+import queue
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from typing import Any
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from smartdesk.agent.conversation import Conversation
+from smartdesk.agent.conversation import Conversation, Reply
 from smartdesk.agent.trace import TraceEvent
 from smartdesk.config import Settings, get_settings
 from smartdesk.models import Citation
+from smartdesk.retrieval.switch import SearchMode
 from smartdesk.wiring import build_conversation
 
 ConversationFactory = Callable[[], Conversation]
+
+
+_log = logging.getLogger(__name__)
 
 
 class ChatRequest(BaseModel):
@@ -41,6 +50,8 @@ class ChatRequest(BaseModel):
 
     message: str = Field(min_length=1)
     session_id: str | None = None
+    search_mode: SearchMode | None = None
+    """How to search the knowledge base from this turn on; omit to keep the session's mode."""
 
 
 class ChatResponse(BaseModel):
@@ -124,7 +135,10 @@ def create_app(factory: ConversationFactory) -> FastAPI:
             session_id, conversation = registry.resolve(request.session_id)
         except KeyError:
             raise HTTPException(status_code=404, detail="Unknown session_id.") from None
-        reply = conversation.send(request.message)
+        try:
+            reply = _send(conversation, request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
         return ChatResponse(
             session_id=session_id,
             reply=reply.text,
@@ -134,7 +148,66 @@ def create_app(factory: ConversationFactory) -> FastAPI:
             trace=reply.trace,
         )
 
+    @app.post("/chat/stream")
+    def chat_stream(request: ChatRequest) -> StreamingResponse:
+        """Advance a conversation by one turn, streaming its trace as it happens.
+
+        The response is newline-delimited JSON: one ``{"type": "event", "event": …}`` line
+        per trace event, the moment it is recorded, then a final ``{"type": "reply", …}``
+        line with the same fields as ``/chat``. If the turn fails unexpectedly the last line
+        is ``{"type": "error", "detail": …}``.
+        """
+        try:
+            session_id, conversation = registry.resolve(request.session_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Unknown session_id.") from None
+
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def turn() -> None:
+            try:
+                reply = _send(
+                    conversation,
+                    request,
+                    lambda e: lines.put(
+                        json.dumps({"type": "event", "event": e.model_dump(mode="json")})
+                    ),
+                )
+                final = ChatResponse(
+                    session_id=session_id,
+                    reply=reply.text,
+                    citations=reply.citations,
+                    email=conversation.email,
+                    route=reply.route,
+                    trace=reply.trace,
+                )
+                lines.put(json.dumps({"type": "reply", **final.model_dump(mode="json")}))
+            except Exception:  # noqa: BLE001 - reported to the client as the stream's last line
+                _log.exception("Streamed turn failed")  # the details stay in the server log
+                lines.put(json.dumps({"type": "error", "detail": "The turn failed unexpectedly."}))
+            finally:
+                lines.put(None)
+
+        def stream() -> Iterator[str]:
+            threading.Thread(target=turn, daemon=True).start()
+            while (line := lines.get()) is not None:
+                yield line + "\n"
+
+        return StreamingResponse(stream(), media_type="application/x-ndjson")
+
     return app
+
+
+def _send(
+    conversation: Conversation,
+    request: ChatRequest,
+    on_event: Callable[[TraceEvent], None] | None = None,
+) -> Reply:
+    """Run one turn, passing the search mode only when the client chose one."""
+    kwargs: dict[str, Any] = {} if on_event is None else {"on_event": on_event}
+    if request.search_mode is not None:
+        kwargs["search_mode"] = request.search_mode
+    return conversation.send(request.message, **kwargs)
 
 
 def _production_factory() -> ConversationFactory:

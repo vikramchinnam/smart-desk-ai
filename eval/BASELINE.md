@@ -115,3 +115,20 @@ shown. Date recorded: 2026-12-03 (`text-embedding-3-small`, 59 chunks / 20 docs)
   measured downside here; a neural cross-encoder behind the same seam might recover the lost
   question, but on this corpus the honest call is to keep the hybrid and judge any re-ranker
   on generation quality (T13), not on a saturated retrieval metric.
+
+## Update 2026-12-20 — expanded knowledge base
+
+Three HR policies were added (`hr-wfh-policy`, `hr-reimbursement-policy`,
+`hr-performance-review`; the index is now **80 chunks across 23 documents**) with eight new
+answerable gold questions (hr-09 … hr-16; the gold set is now 58: 45 answerable, 13
+unanswerable). Re-run on the same commands:
+
+| Retriever | n | Hit@1 | Hit@3 | MRR@10 |
+|---|---|---|---|---|
+| dense (control) | 45 | 0.978 | 1.000 | 0.985 |
+| hybrid (retained) | 45 | **1.000** | 1.000 | **1.000** |
+
+The hybrid stays perfect across all four categories, including the eight new HR questions,
+and still dominates the dense control (its one miss is the same Onboarding question as
+before). The retention decision is unchanged. The re-ranker was not re-run; it is not
+wired in.

@@ -10,8 +10,12 @@ and the single owner of the session's memory.
 - `Conversation(deps: AgentDeps, recorder: TraceRecorder | None = None)` — a stateful
   multi-turn session. Its dependencies are wrapped with [`traced_deps`](trace.md), so every
   turn is traced.
-  - `send(message) -> Reply` — advance the conversation one turn and return SmartDesk's
-    reply.
+  - `send(message, on_event=None) -> Reply` — advance the conversation one turn and return
+    SmartDesk's reply. `on_event`, if given, receives each trace event as it is recorded,
+    so a client can show the steps live (used by `/chat/stream`). `search_mode` (keyword
+    only: `dense`, `bm25`, `hybrid` or `compare`) switches the
+    [`SwitchableRetriever`](../retrieval/switch.md) for this and later turns; it raises
+    `ValueError` if the retriever has a fixed mode.
   - `email` — the self-asserted email established this session, if any (spec §9).
 - `Reply` — one turn's response: `text` plus `citations` (empty unless it's an answer),
   `route` (the flow the turn took) and `trace` (the route and each backend call, in order —

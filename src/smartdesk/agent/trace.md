@@ -11,7 +11,10 @@ Records what the agent did on one turn — the route it chose and every backend 
   `ticketing`), `action` (`route`, `classify`, `search`, `generate`, `create`, `list`,
   `comment`), a short `detail`, and `ok` (false when the backend was unavailable).
 - `TraceRecorder(clock=datetime.now)` — collects a turn's events; `drain()` returns and
-  resets them.
+  resets them; `listen(listener)` hands each event to `listener` the moment it is recorded.
+- A knowledge-base search's detail carries `mode=` (dense, bm25, hybrid or compare); hybrid
+  and compare add what BM25 moved (`bm25_up`, `bm25_down`, `lift`, `drop`), and compare adds
+  `dense_top=` and `hybrid_top=` (each ranking's doc ids, comma-separated).
 - `traced_deps(deps, recorder) -> AgentDeps` — the same dependencies, each wrapped in a proxy
   that records the call's outcome and delegates unchanged. A knowledge-base search records
   the retriever's `mode`; in hybrid mode it also records what BM25 changed versus dense

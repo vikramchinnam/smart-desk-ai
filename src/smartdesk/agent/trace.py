@@ -49,13 +49,24 @@ class TraceRecorder:
     def __init__(self, clock: Callable[[], datetime] = datetime.now) -> None:
         self._clock = clock
         self._events: list[TraceEvent] = []
+        self._listener: Callable[[TraceEvent], None] | None = None
+
+    def listen(self, listener: Callable[[TraceEvent], None] | None) -> None:
+        """Hand each event to ``listener`` the moment it is recorded (None to stop).
+
+        This is what lets a client show the trace step by step while the turn runs.
+        """
+        self._listener = listener
 
     def record(
         self, component: Component, action: str, detail: str = "", *, ok: bool = True
     ) -> None:
-        self._events.append(
-            TraceEvent(at=self._clock(), component=component, action=action, detail=detail, ok=ok)
+        event = TraceEvent(
+            at=self._clock(), component=component, action=action, detail=detail, ok=ok
         )
+        self._events.append(event)
+        if self._listener is not None:
+            self._listener(event)
 
     def drain(self) -> list[TraceEvent]:
         events, self._events = self._events, []
@@ -112,8 +123,11 @@ class _TracedRetriever:
             detail = f"hits={len(chunks)}{top}"
             if mode:
                 detail += f"  mode={mode}"
-            if mode == "hybrid":
+            if mode in ("hybrid", "compare"):
                 detail += _bm25_effect(chunks)
+            compared = getattr(self._inner, "compared", None)
+            if mode == "compare" and compared is not None:
+                detail += f"  dense_top={_doc_list(compared)}  hybrid_top={_doc_list(chunks)}"
             return detail
 
         return self._rec.call(
@@ -138,6 +152,11 @@ def _bm25_effect(chunks: list[RetrievedChunk]) -> str:
         c = max(down, key=lambda c: c.rank - (c.dense_rank or 0))
         detail += f"  drop={c.metadata.doc_id}:{c.dense_rank}>{c.rank}"
     return detail
+
+
+def _doc_list(chunks: list[RetrievedChunk]) -> str:
+    """The doc ids of ranked chunks, comma-separated (``-`` for none)."""
+    return ",".join(c.metadata.doc_id for c in chunks) or "-"
 
 
 class _TracedAnswerer:
