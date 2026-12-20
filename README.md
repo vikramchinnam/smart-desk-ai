@@ -210,6 +210,9 @@ The page is laid out as a console: the chat on the left; on the right a **Live t
 last turn (the route chosen, then each backend call: intent classifier, knowledge-base search,
 answer model, ticketing) and a running **Audit log** of every backend call this session, with
 the email each ticketing call ran as. A header shows the current flow and the session's email.
+A **Knowledge-base search** selector above the trace picks how each turn searches: **Dense**
+(meaning only), **BM25** (keywords only), **Hybrid** (both fused, the default) or **Compare**
+(answers with hybrid and adds a trace step listing dense alone's ranking beside the hybrid's).
 
 ```bash
 uv run smartdesk serve                                   # FastAPI backend on :8000
@@ -221,11 +224,17 @@ The backend ([`src/smartdesk/api/main.py`](src/smartdesk/api/main.py)) wraps the
 business logic, only a session registry and HTTP schemas:
 
 - `GET /health` — liveness probe.
-- `POST /chat` — `{"message": "...", "session_id": "..."}` → `{"session_id", "reply",
+- `POST /chat` — `{"message": "...", "session_id": "...", "search_mode": "..."}` → `{"session_id", "reply",
   "citations", "email", "route", "trace"}` (`route` is the flow the turn took; `trace` lists
-  its steps, see [`trace.py`](src/smartdesk/agent/trace.py)). Omit `session_id` to start a session; echo the returned id on every
+  its steps, see [`trace.py`](src/smartdesk/agent/trace.py)).
+- `POST /chat/stream` — the same request, but the turn streams as newline-delimited JSON: one
+  `{"type": "event", "event": …}` line per trace step the moment it happens, then a final
+  `{"type": "reply", …}` line with the `/chat` fields. The Streamlit UI uses this to fill in
+  the live trace step by step. Omit `session_id` to start a session; echo the returned id on every
   following turn so session memory (identity, pending confirmation, ticket selection) carries
-  forward. Interactive API docs are served at `/docs`.
+  forward. `search_mode` (`dense` | `bm25` | `hybrid` | `compare`) is optional: it sets how
+  this turn and the session's later turns search the knowledge base. Interactive API docs are
+  served at `/docs`.
 
 Because a `Conversation` holds live, intentionally-unserialised domain state across turns (an
 in-flight draft awaiting confirmation, a multi-ticket selection), the backend keeps each
@@ -291,9 +300,11 @@ All secrets are read from environment variables (or a local `.env`); nothing is 
 `smartdesk check` fails fast with a clear message listing any missing required keys, and
 reports the active model and ticketing backend. `TICKETING_BACKEND` (`jira` | `fake`,
 default `jira`) selects the ticketing adapter; the `JIRA_*` keys are required only for the
-`jira` backend. `RETRIEVER` (`hybrid` | `dense`, default `hybrid`) picks the knowledge-base
-retriever: `dense` turns BM25 off so you can compare. In hybrid mode the live trace shows a
-"BM25 keyword match" step saying what BM25 moved up or down versus dense alone. BM25-only
-isn't allowed in the live app, because its scores aren't on the 0–1 scale the answer/refuse
-cut-off reads. Compare it with `smartdesk eval retrieval --retriever sparse`.
+`jira` backend. `RETRIEVER` (`hybrid` | `dense`, default `hybrid`) sets the search mode a new
+session starts in; the console's selector (or `/chat`'s `search_mode`) switches it per turn,
+including to BM25-only and Compare. In hybrid mode the live trace shows a "BM25 keyword
+match" step saying what BM25 moved up or down versus dense alone. BM25-only ranks by keywords
+but still scores each passage by its dense similarity, because BM25 scores aren't on the 0–1
+scale the answer/refuse cut-off reads (see
+[`switch.py`](src/smartdesk/retrieval/switch.py)).
 See [`.env.example`](.env.example) for the full list.

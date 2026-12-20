@@ -131,3 +131,92 @@ def test_chat_returns_the_turns_route_and_trace() -> None:
             "ok": True,
         }
     ]
+
+
+class _StreamingFake(_FakeConversation):
+    """Emits two trace events through ``on_event`` before replying, like the real facade."""
+
+    def send(self, message: str, on_event=None) -> Reply:  # type: ignore[no-untyped-def]
+        events = [
+            TraceEvent(
+                at=datetime(2026, 12, 19, 12, 0),
+                component="router",
+                action="route",
+                detail="answer",
+            ),
+            TraceEvent(
+                at=datetime(2026, 12, 19, 12, 0, 1),
+                component="knowledge_base",
+                action="search",
+                detail="hits=1",
+            ),
+        ]
+        for event in events:
+            if on_event is not None:
+                on_event(event)
+        return Reply(text="streamed", route="answer", trace=events)
+
+
+def test_chat_stream_sends_each_event_then_the_reply_as_ndjson() -> None:
+    import json
+
+    client = TestClient(create_app(_StreamingFake))
+    with client.stream("POST", "/chat/stream", json={"message": "vpn?"}) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/x-ndjson")
+        lines = [json.loads(line) for line in response.iter_lines() if line]
+
+    assert [line["type"] for line in lines] == ["event", "event", "reply"]
+    assert lines[0]["event"]["action"] == "route"
+    assert lines[1]["event"]["component"] == "knowledge_base"
+    final = lines[-1]
+    assert final["reply"] == "streamed"
+    assert final["session_id"]
+    assert final["route"] == "answer"
+    assert len(final["trace"]) == 2
+
+
+def test_chat_stream_with_unknown_session_id_returns_404() -> None:
+    client = TestClient(create_app(_StreamingFake))
+    response = client.post("/chat/stream", json={"message": "hi", "session_id": "nope"})
+    assert response.status_code == 404
+
+
+class _ModeFake(_FakeConversation):
+    """Records the search mode each turn asked for (None when the client sent none)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.modes: list[str | None] = []
+
+    def send(self, message: str, on_event=None, *, search_mode=None) -> Reply:  # type: ignore[no-untyped-def,override]
+        self.modes.append(search_mode)
+        return super().send(message)
+
+
+def test_chat_and_chat_stream_pass_the_chosen_search_mode_to_the_turn() -> None:
+    fake = _ModeFake()
+    client = TestClient(create_app(lambda: fake))
+
+    sid = client.post("/chat", json={"message": "hi", "search_mode": "bm25"}).json()["session_id"]
+    client.post("/chat", json={"message": "hi", "session_id": sid})
+    client.post("/chat/stream", json={"message": "hi", "session_id": sid, "search_mode": "compare"})
+
+    assert fake.modes == ["bm25", None, "compare"]
+
+
+def test_chat_with_an_unknown_search_mode_is_rejected() -> None:
+    client, _ = _client_with_one_fake()
+    response = client.post("/chat", json={"message": "hi", "search_mode": "sparse"})
+    assert response.status_code == 422
+
+
+def test_chat_with_a_search_mode_the_session_cannot_switch_is_a_400() -> None:
+    class _Fixed(_FakeConversation):
+        def send(self, message: str, on_event=None, *, search_mode=None) -> Reply:  # type: ignore[no-untyped-def,override]
+            raise ValueError("This conversation's retriever has a fixed search mode.")
+
+    client = TestClient(create_app(_Fixed))
+    response = client.post("/chat", json={"message": "hi", "search_mode": "dense"})
+    assert response.status_code == 400
+    assert "fixed search mode" in response.json()["detail"]

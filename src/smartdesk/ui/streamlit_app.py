@@ -9,7 +9,8 @@ block when an answer is grounded in the knowledge base.
 The page is laid out as a console: a header bar (current flow, the session's employee), the
 chat on the left, and on the right a **Live trace** of the last turn (route, then each
 backend call) and a running **Audit log** of every backend call this session — both built
-from the ``route`` and ``trace`` fields ``/chat`` returns (see :mod:`smartdesk.agent.trace`).
+from the backend's trace (see :mod:`smartdesk.agent.trace`). Each turn goes through
+``/chat/stream``, so the live trace fills in step by step while the Agent works.
 
 Run it with::
 
@@ -23,7 +24,10 @@ trace and header rendering, :func:`post_chat`) are kept free of Streamlit so the
 """
 
 import html
+import json
+import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import cast
@@ -86,6 +90,19 @@ class TraceStep:
     routing: bool = False  # drawn dashed, like a gateway: it decides, it doesn't fetch
 
 
+@dataclass(frozen=True)
+class AuditTurn:
+    """One turn in the audit log: when it ran, the Employee's message, and its backend calls.
+
+    The message is the Employee's own text, shown only in their own browser; the backend
+    trace itself never carries message text.
+    """
+
+    at: datetime
+    message: str
+    events: list[TraceEvent]
+
+
 def api_url() -> str:
     """The backend base URL, overridable with ``SMARTDESK_API_URL`` (default localhost:8000)."""
     return os.environ.get("SMARTDESK_API_URL", _DEFAULT_API_URL).rstrip("/")
@@ -108,21 +125,102 @@ def as_markdown(text: str) -> str:
     return text.replace("\n", "  \n")
 
 
-def post_chat(
-    base_url: str, message: str, session_id: str | None, *, timeout: float = 60.0
+_log = logging.getLogger(__name__)
+
+
+class StreamError(RuntimeError):
+    """The backend's turn stream ended with an error, or without a reply."""
+
+
+def post_chat_stream(
+    base_url: str,
+    message: str,
+    session_id: str | None,
+    on_event: Callable[[TraceEvent], None],
+    *,
+    search_mode: str | None = None,
+    timeout: float = 60.0,
 ) -> dict[str, object]:
-    """POST one turn to the backend's ``/chat`` and return the decoded response.
+    """POST one turn to ``/chat/stream``: hand each trace event to ``on_event`` as it
+    arrives, then return the final reply (the same fields as ``/chat``). ``search_mode``
+    (dense, bm25, hybrid or compare) picks how this turn searches the knowledge base.
 
     Raises:
         httpx.HTTPError: on a transport failure or a non-2xx status.
+        StreamError: if the stream reports an error or ends without a reply.
     """
     payload: dict[str, object] = {"message": message}
     if session_id is not None:
         payload["session_id"] = session_id
-    response = httpx.post(f"{base_url}/chat", json=payload, timeout=timeout)
-    response.raise_for_status()
-    result: dict[str, object] = response.json()
-    return result
+    if search_mode is not None:
+        payload["search_mode"] = search_mode
+    with httpx.stream("POST", f"{base_url}/chat/stream", json=payload, timeout=timeout) as response:
+        response.raise_for_status()
+        for line in response.iter_lines():
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            kind = item.pop("type", None)
+            if kind == "event":
+                on_event(TraceEvent.model_validate(item["event"]))
+            elif kind == "reply":
+                result: dict[str, object] = item
+                return result
+            elif kind == "error":
+                raise StreamError(str(item.get("detail", "The turn failed.")))
+    raise StreamError("The backend ended the turn without a reply.")
+
+
+_SESSION_RESTARTED = (
+    "_Your earlier session had ended, so I started a new one. If you'd shared your email, "
+    "please share it again._"
+)
+
+
+def send_turn(
+    base_url: str,
+    message: str,
+    session_id: str | None,
+    on_event: Callable[[TraceEvent], None],
+    *,
+    search_mode: str | None = None,
+) -> tuple[dict[str, object], bool]:
+    """Send one turn; if the backend no longer knows the session, start a new one and resend.
+
+    The backend forgets every session when it restarts, and answers an old session id with
+    404 before running anything, so resending the message without the id is safe. Returns
+    the reply and whether a new session had to be started.
+
+    Raises:
+        httpx.HTTPError, StreamError: as :func:`post_chat_stream`, for any other failure.
+    """
+    try:
+        reply = post_chat_stream(base_url, message, session_id, on_event, search_mode=search_mode)
+        return reply, False
+    except httpx.HTTPStatusError as exc:
+        if session_id is None or exc.response.status_code != 404:
+            raise
+    reply = post_chat_stream(base_url, message, None, on_event, search_mode=search_mode)
+    return reply, True
+
+
+def friendly_error(exc: Exception) -> str:
+    """What to tell the Employee when a turn fails: plain words, no URLs or status codes."""
+    if isinstance(exc, httpx.TimeoutException):
+        text = "SmartDesk is taking longer than usual to respond. Please try again in a moment."
+    elif isinstance(exc, httpx.TransportError):
+        text = (
+            "I can't reach SmartDesk right now. Please try again in a minute; if it keeps "
+            "happening, let your administrator know."
+        )
+    elif isinstance(exc, httpx.HTTPStatusError) and 400 <= exc.response.status_code < 500:
+        if exc.response.status_code == 404:  # still unknown after starting a new session
+            text = "Something went wrong on my side. Please try again."
+        else:
+            text = "I couldn't process that message. Please rephrase it and try again."
+    else:
+        text = "Something went wrong on my side while handling your message. Please try again."
+    return f"⚠️ {text}"
 
 
 # -- trace and header formatting (pure) ----------------------------------------------------
@@ -157,14 +255,19 @@ def _describe(event: TraceEvent) -> TraceStep:
         detail = f"Writes from {_detail_value(d, 'passages')} passage(s), cites sources"
     elif event.component == "knowledge_base":
         mode = _detail_value(d, "mode")
-        name = {"hybrid": "Knowledge base (dense)", "dense": "Knowledge base (dense only)"}.get(
-            mode or "", "Knowledge base"
-        )
+        name = {
+            "hybrid": "Knowledge base (dense)",
+            "compare": "Knowledge base (dense)",
+            "dense": "Knowledge base (dense only)",
+            "bm25": "Knowledge base (BM25 only)",
+        }.get(mode or "", "Knowledge base")
         routing = False
         hits, top = _detail_value(d, "hits"), _detail_value(d, "top")
         detail = f"{hits} passage(s) · top score {top}" if top else "No matching passages"
         if mode == "dense":
             detail += " · BM25 off"
+        elif mode == "bm25":
+            detail += " · dense off"
     else:
         name, routing = "Ticketing", False
         words = d.split()
@@ -194,7 +297,8 @@ def _bm25_move(move: str, verb: str) -> str:
 def _bm25_step(event: TraceEvent) -> TraceStep | None:
     """The BM25 box that follows a hybrid search: what fusing in keyword matching changed."""
     d = event.detail
-    if event.component != "knowledge_base" or not event.ok or _detail_value(d, "mode") != "hybrid":
+    mode = _detail_value(d, "mode")
+    if event.component != "knowledge_base" or not event.ok or mode not in ("hybrid", "compare"):
         return None
     moves = []
     lift, drop = _detail_value(d, "lift"), _detail_value(d, "drop")
@@ -215,19 +319,44 @@ def _bm25_step(event: TraceEvent) -> TraceStep | None:
     return TraceStep("BM25 keyword match", " · ".join(moves) or "Kept the dense order")
 
 
-def trace_steps(trace: list[TraceEvent], citations: list[Citation]) -> list[TraceStep]:
+def _compare_step(event: TraceEvent) -> TraceStep | None:
+    """The box a compare search adds: dense alone's ranking beside the hybrid's."""
+    d = event.detail
+    dense_top, hybrid_top = _detail_value(d, "dense_top"), _detail_value(d, "hybrid_top")
+    if event.component != "knowledge_base" or not event.ok or not dense_top or not hybrid_top:
+        return None
+    dense = [doc for doc in dense_top.split(",") if doc != "-"]
+    hybrid = [doc for doc in hybrid_top.split(",") if doc != "-"]
+    shared = len(set(dense) & set(hybrid))
+    overlap = f"{shared} of {len(set(hybrid))} documents in both"
+    if dense[:1] == hybrid[:1]:
+        verdict = f"Same #1: {hybrid[0] if hybrid else 'none'}"
+    else:
+        verdict = f"#1 differs: dense {dense[0] if dense else 'none'} → hybrid {hybrid[0]}"
+    return TraceStep(
+        "Dense vs hybrid",
+        f"{verdict} · {overlap}\n"
+        f"Dense: {', '.join(dict.fromkeys(dense))}\n"
+        f"Hybrid: {', '.join(dict.fromkeys(hybrid))}",
+    )
+
+
+def trace_steps(
+    trace: list[TraceEvent], citations: list[Citation], *, final: bool = True
+) -> list[TraceStep]:
     """The live-trace boxes for one turn: each recorded step, then the reply it produced.
 
     A hybrid knowledge-base search shows as two boxes: the dense search, then what BM25
-    changed in the order.
+    changed in the order; a compare search adds a third with both rankings side by side.
+    While the turn is still running (``final=False``) there is no Reply box yet.
     """
     steps: list[TraceStep] = []
     for event in trace:
         steps.append(_describe(event))
-        bm25 = _bm25_step(event)
-        if bm25 is not None:
-            steps.append(bm25)
-    if not steps:
+        for extra in (_bm25_step(event), _compare_step(event)):
+            if extra is not None:
+                steps.append(extra)
+    if not steps or not final:
         return steps
     if not all(step.ok for step in steps):
         outcome = "Degraded: try again shortly"
@@ -287,40 +416,112 @@ def header_html(
     )
 
 
-def trace_html(steps: list[TraceStep]) -> str:
-    """The Live trace card."""
-    if not steps:
+_STEP_DELAY = 0.15  # seconds between live-trace steps appearing, for a new turn
+_MESSAGE_PREVIEW = 70  # characters of the Employee's message shown in an audit turn header
+
+
+def _preview(text: str) -> str:
+    """The Employee's message on one line, cut to ``_MESSAGE_PREVIEW`` characters."""
+    text = " ".join(text.split())
+    return text if len(text) <= _MESSAGE_PREVIEW else text[: _MESSAGE_PREVIEW - 1].rstrip() + "…"
+
+
+def message_step(message: str) -> TraceStep:
+    """The first live-trace block: the Employee's message, shown the moment it is sent."""
+    return TraceStep("Your message", f"“{_preview(message)}”")
+
+
+_LOADER = (
+    '<div class="sd-loading"><span class="sd-dots"><i></i><i></i><i></i></span>'
+    "Working on the next step…</div>"
+)
+
+
+def trace_html(
+    steps: list[TraceStep], *, animate_from: int | None = None, pending: bool = False
+) -> str:
+    """The Live trace card.
+
+    Steps from index ``animate_from`` on have just arrived and fade in one after another;
+    earlier ones (already on screen) and a plain redraw (``None``) show at once. ``pending``
+    means the turn is still running: with no steps yet it shows just the loader, otherwise a
+    loader under the last completed step (never an empty box) for the one still running.
+    """
+    if pending and not steps:
+        body = _LOADER
+    elif not steps:
         body = '<div class="sd-empty">Send a message to see each step SmartDesk takes.</div>'
     else:
         rows = []
         for i, step in enumerate(steps):
+            new = animate_from is not None and i >= animate_from
+            cls = " sd-new" if new else ""
+            delay = (
+                f' style="animation-delay:{(i - (animate_from or 0)) * _STEP_DELAY:.2f}s"'
+                if new
+                else ""
+            )
             if i:
-                rows.append('<div class="sd-link"></div>')
+                rows.append(f'<div class="sd-link{cls}"{delay}></div>')
             box = (
                 "sd-box" + (" sd-routing" if step.routing else "") + ("" if step.ok else " sd-fail")
             )
             rows.append(
-                f'<div class="sd-step"><div class="{box}"><span class="sd-dot"></span>'
+                f'<div class="sd-step{cls}"{delay}><div class="{box}"><span class="sd-dot"></span>'
                 f"{html.escape(step.name)}</div>"
                 f'<div class="sd-detail">{html.escape(step.detail)}</div></div>'
             )
+        if pending:
+            rows.append('<div class="sd-link sd-link-loading"></div>' + _LOADER)
         body = "".join(rows)
     return f'<div class="sd-card"><div class="sd-label">Live trace</div>{body}</div>'
 
 
-def audit_html(events: list[TraceEvent]) -> str:
-    """The Audit log card: every backend call this session, oldest first."""
-    rows = audit_rows(events)
-    if not rows:
-        body = '<div class="sd-audit-empty">No backend calls yet.</div>'
-    else:
-        body = "".join(
-            f'<div class="sd-audit-row{"" if not action.endswith("!") else " sd-audit-fail"}">'
-            f'<span class="sd-t">{t}</span><span>{html.escape(comp)}</span>'
-            f"<span>{html.escape(action)}</span><span>{html.escape(detail)}</span></div>"
-            for t, comp, action, detail in rows
+def _detail_html(detail: str) -> str:
+    """Call details with each ``key=`` dimmed, so the values stand out."""
+    parts = []
+    for token in detail.split():
+        key, sep, value = token.partition("=")
+        if sep:
+            parts.append(f'<span class="sd-k">{html.escape(key)}=</span>{html.escape(value)}')
+        else:
+            parts.append(html.escape(token))
+    return " ".join(parts)
+
+
+def audit_html(turns: list[AuditTurn], *, animate: bool = False) -> str:
+    """The Audit log card: every backend call this session, grouped by turn, newest first.
+
+    The list scrolls inside the card; the newest turn is on top (and highlighted), so it is
+    always in view without scrolling.
+    """
+    calls = sum(len(turn.events) for turn in turns)
+    head = (
+        '<div class="sd-audit-head"><span class="sd-label sd-label-dark">Audit log</span>'
+        f'<span class="sd-audit-count">{calls} calls · newest first</span></div>'
+        if calls
+        else '<div class="sd-label sd-label-dark">Audit log</div>'
+    )
+    if not calls:
+        empty = '<div class="sd-audit-empty">No backend calls yet.</div>'
+        return f'<div class="sd-audit">{head}{empty}</div>'
+    blocks = []
+    for i, turn in enumerate(reversed(turns)):
+        message = _preview(turn.message)
+        rows = "".join(
+            f'<div class="sd-audit-row{" sd-audit-fail" if action.endswith("!") else ""}">'
+            f'<span class="sd-t">{t}</span>'
+            f'<span class="sd-c sd-c-{html.escape(comp)}">{html.escape(comp)}</span>'
+            f"<span>{html.escape(action)}</span><span>{_detail_html(detail)}</span></div>"
+            for t, comp, action, detail in audit_rows(turn.events)
         )
-    return f'<div class="sd-audit"><div class="sd-label sd-label-dark">Audit log</div>{body}</div>'
+        latest = " sd-latest" + (" sd-fresh" if animate else "") if i == 0 else ""
+        blocks.append(
+            f'<div class="sd-audit-turn{latest}">'
+            f'<div class="sd-audit-turnhead">{turn.at:%H:%M:%S} · “{html.escape(message)}”</div>'
+            f"{rows}</div>"
+        )
+    return f'<div class="sd-audit">{head}<div class="sd-audit-scroll">{"".join(blocks)}</div></div>'
 
 
 _CSS = """
@@ -352,17 +553,66 @@ header[data-testid="stHeader"] { background: transparent; }
 .sd-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
   background: #1f8a63; margin-right: 12px; vertical-align: middle; }
 .sd-fail .sd-dot { background: #c8553d; }
-.sd-detail { color: #1f7a58; }
+.sd-detail { color: #1f7a58; white-space: pre-line; }
 .sd-link { width: 1px; height: 16px; background: #cfcdc6; margin-left: 150px; }
 .sd-empty { color: #8a8780; }
-.sd-audit { background: #1d1d1b; border-radius: 14px; padding: 20px 24px; min-height: 220px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .88rem; }
-.sd-label-dark { color: #a3a199; font-family: inherit; }
-.sd-audit-row { display: grid; grid-template-columns: 80px 80px 80px 1fr; gap: 12px;
-  color: #c9eedd; padding: 3px 0; }
+/* live trace: steps arrive one after another for a new turn */
+@keyframes sd-fade-up { from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; } }
+@keyframes sd-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+.sd-step.sd-new { opacity: 0; animation: sd-fade-up .4s ease-out forwards; }
+.sd-link.sd-new { transform: scaleY(0); transform-origin: top;
+  animation: sd-grow .25s ease-out forwards; }
+@keyframes sd-bounce { 0%, 80%, 100% { opacity: .25; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-3px); } }
+.sd-loading { display: flex; align-items: center; gap: 10px; color: #8a8780;
+  padding: 10px 18px; animation: sd-fade-up .3s ease-out; }
+.sd-dots { display: inline-flex; gap: 4px; }
+.sd-dots i { width: 6px; height: 6px; border-radius: 50%; background: #1f8a63;
+  animation: sd-bounce 1.2s ease-in-out infinite; }
+.sd-dots i:nth-child(2) { animation-delay: .15s; }
+.sd-dots i:nth-child(3) { animation-delay: .3s; }
+.sd-link-loading { background: repeating-linear-gradient(#cfcdc6 0 3px, transparent 3px 6px); }
+.sd-box { transition: box-shadow .2s ease, transform .2s ease; }
+.sd-box:hover { box-shadow: 0 2px 10px rgba(31, 138, 99, .15); transform: translateX(2px); }
+/* audit log: scrolls inside the card, newest turn first */
+.sd-audit { background: #1d1d1b; border-radius: 14px; padding: 20px 24px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85rem; }
+.sd-label-dark { color: #a3a199; font-family: inherit; margin-bottom: 0; }
+.sd-audit-head { display: flex; justify-content: space-between; align-items: baseline;
+  margin-bottom: 12px; }
+.sd-audit-count { color: #7d7b75; font-size: .78rem; }
+.sd-audit-scroll { max-height: 280px; overflow-y: auto; padding-right: 8px;
+  scrollbar-width: thin; scrollbar-color: #4a4944 transparent; }
+.sd-audit-scroll::-webkit-scrollbar { width: 6px; }
+.sd-audit-scroll::-webkit-scrollbar-thumb { background: #4a4944; border-radius: 3px; }
+.sd-audit-turn { border-left: 2px solid #3a3935; padding: 4px 0 8px 12px; margin-bottom: 10px;
+  opacity: .55; transition: opacity .2s ease; }
+.sd-audit-turn:hover { opacity: .9; }
+.sd-audit-turn.sd-latest { border-left-color: #1f8a63; opacity: 1; }
+.sd-audit-turn.sd-fresh { animation: sd-fade-up .4s ease-out; }
+.sd-audit-turnhead { color: #a3a199; font-family: "Source Sans Pro", sans-serif;
+  font-size: .82rem; margin-bottom: 4px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.sd-audit-row { display: grid; grid-template-columns: 70px 74px 72px 1fr; gap: 10px;
+  color: #c9eedd; padding: 2px 0; align-items: baseline; }
+.sd-audit-row > span:last-child { word-break: break-word; }
 .sd-audit-row .sd-t { color: #7d7b75; }
-.sd-audit-fail { color: #f0a493; }
+.sd-k { color: #7d7b75; }
+.sd-c { border-radius: 4px; padding: 0 6px; font-size: .78rem; text-align: center;
+  width: fit-content; }
+.sd-c-router { background: #2f3a35; color: #a8d5c2; }
+.sd-c-model { background: #35304a; color: #c6bdf0; }
+.sd-c-kb { background: #3a3424; color: #e8d39a; }
+.sd-c-tickets { background: #24343f; color: #a3cde8; }
+.sd-audit-fail, .sd-audit-fail .sd-k { color: #f0a493; }
 .sd-audit-empty { color: #7d7b75; }
+@media (prefers-reduced-motion: reduce) {
+  .sd-step.sd-new, .sd-link.sd-new, .sd-audit-turn.sd-fresh {
+    animation: none; opacity: 1; transform: none; }
+  .sd-loading, .sd-dots i { animation: none; }
+  .sd-dots i { opacity: .7; }
+}
 .st-key-chat_panel { background: #fff; border-radius: 14px; }
 [data-testid="stAppDeployButton"] { display: none; }
 .st-key-chat_panel [data-testid="stChatMessage"] { background: transparent; padding: 4px 0;
@@ -384,6 +634,15 @@ header[data-testid="stHeader"] { background: transparent; }
 # -- the Streamlit page --------------------------------------------------------------------
 
 
+# The knowledge-base search modes the console offers, with a one-line explanation each.
+_SEARCH_MODES = {
+    "dense": ("Dense", "Meaning only: finds passages that say the same thing in other words."),
+    "bm25": ("BM25", "Keywords only: finds passages that use the same words."),
+    "hybrid": ("Hybrid", "Both, fused (the default): meaning and keywords together."),
+    "compare": ("Compare", "Answers with hybrid, and shows dense alone's ranking beside it."),
+}
+
+
 def run() -> None:
     """Render the Streamlit chat UI. Executes only under ``streamlit run`` (see module docs)."""
     import streamlit as st
@@ -401,14 +660,29 @@ def run() -> None:
     state.setdefault("route", None)
     state.setdefault("turn_at", None)
     state.setdefault("steps", [])
-    state.setdefault("audit", [])
+    state.setdefault("audit", [])  # list[AuditTurn]
 
-    # Placeholders filled at the end, so they reflect the turn processed on this run.
     header_slot = st.empty()
     left, right = st.columns([1, 1.05], gap="medium")
     with right:
+        chosen = st.segmented_control(
+            "Knowledge-base search",
+            options=list(_SEARCH_MODES),
+            format_func=lambda mode: _SEARCH_MODES[mode][0],
+            default="hybrid",
+            key="search_mode",
+        )
+        search_mode = chosen or "hybrid"  # clicking the selected option clears it
+        st.caption(_SEARCH_MODES[search_mode][1])
         trace_slot = st.empty()
         audit_slot = st.empty()
+
+    def render(*, animate_from: int | None = None, pending: bool = False) -> None:
+        header_slot.html(header_html(datetime.now(), state.route, state.turn_at, state.email))
+        trace_slot.html(trace_html(state.steps, animate_from=animate_from, pending=pending))
+        audit_slot.html(audit_html(state.audit, animate=animate_from is not None))
+
+    render()  # current state at once, so nothing looks stale while a turn is processed
 
     with left:
         chat = st.container(border=True, height=640, key="chat_panel")
@@ -425,15 +699,38 @@ def run() -> None:
         state.messages.append({"role": "user", "text": prompt, "citations": []})
         with chat.chat_message("user"):
             st.markdown(prompt)
+        sent_at = datetime.now()  # the audit turn is stamped with when the message was sent
+        live: list[TraceEvent] = []
+        first = message_step(prompt)
+        trace_slot.html(trace_html([first], animate_from=0, pending=True))
+        shown = 1  # live-trace steps already on screen this turn
+
+        def on_event(event: TraceEvent) -> None:
+            """Show each step the moment the backend records it; only the new one fades in."""
+            nonlocal shown
+            live.append(event)
+            steps = [first, *trace_steps(live, [], final=False)]
+            trace_slot.html(trace_html(steps, animate_from=shown, pending=True))
+            shown = len(steps)
+
         with chat.chat_message("assistant"):
             working = st.empty()
             working.markdown("_Working…_")
             try:
-                data = post_chat(api_url(), prompt, state.session_id)
-            except httpx.HTTPError as exc:
-                error = f"⚠️ I couldn't reach the backend ({exc}). Is `smartdesk serve` running?"
+                data, restarted = send_turn(
+                    api_url(), prompt, state.session_id, on_event, search_mode=search_mode
+                )
+            except (httpx.HTTPError, StreamError) as exc:
+                _log.warning("SmartDesk turn failed: %r", exc)  # details for the operator
+                error = friendly_error(exc)
                 working.markdown(error)
                 state.messages.append({"role": "assistant", "text": error, "citations": []})
+                state.steps = [
+                    first,
+                    *trace_steps(live, [], final=False),
+                    TraceStep("Reply", "Didn't finish: see the message in the chat", ok=False),
+                ]
+                render(animate_from=shown)
             else:
                 state.session_id = data["session_id"]
                 citations = [
@@ -445,6 +742,8 @@ def run() -> None:
                     for e in cast("list[object]", data.get("trace", []))
                 ]
                 reply = cast("str", data["reply"])
+                if restarted:
+                    reply = f"{reply}\n\n{_SESSION_RESTARTED}"
                 working.markdown(as_markdown(reply))
                 if citations:
                     with st.expander("Sources"):
@@ -453,12 +752,10 @@ def run() -> None:
                 state.email = cast("str | None", data.get("email"))
                 state.route = cast("str | None", data.get("route"))
                 state.turn_at = datetime.now()
-                state.steps = trace_steps(trace, citations)
-                state.audit = [*state.audit, *trace]
-
-    header_slot.html(header_html(datetime.now(), state.route, state.turn_at, state.email))
-    trace_slot.html(trace_html(state.steps))
-    audit_slot.html(audit_html(state.audit))
+                state.steps = [first, *trace_steps(trace, citations)]
+                if trace:
+                    state.audit = [*state.audit, AuditTurn(sent_at, prompt, trace)]
+                render(animate_from=shown)  # the steps already shown stay; the Reply fades in
 
 
 if __name__ == "__main__":

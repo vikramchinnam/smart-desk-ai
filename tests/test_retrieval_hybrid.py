@@ -132,5 +132,6 @@ def test_build_retriever_picks_dense_or_hybrid() -> None:
     from smartdesk.wiring import build_retriever
 
     dense = _dense(ChromaIndex.ephemeral())
-    assert build_retriever("dense", dense, _corpus()) is dense
-    assert isinstance(build_retriever("hybrid", dense, _corpus()), HybridRetriever)
+    # Switchable per turn; RETRIEVER only sets the mode it starts in.
+    assert build_retriever("dense", dense, _corpus()).mode == "dense"
+    assert build_retriever("hybrid", dense, _corpus()).mode == "hybrid"
