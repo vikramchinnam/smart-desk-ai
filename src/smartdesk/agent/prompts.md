@@ -15,7 +15,10 @@ into a numbered context block.
   detects it, so it **must stay in sync** with the sentence embedded in `SYSTEM_PROMPT`
   (they are built from the one constant to keep them aligned).
 - `INTENT_SYSTEM_PROMPT` — the router prompt ([`intents.py`](intents.md)): classify a turn
-  into exactly one `Intent` label and reply with the label only.
+  into exactly one `Intent` label and reply with the label only. `answer` explicitly covers
+  workplace questions (office facilities such as parking, travel, relocation), because the
+  deliberate knowledge-base gaps (`kb/GAPS.md`) must reach the knowledge base, be refused,
+  and get a ticket offer. The out-of-scope canned reply offers no ticket.
 - `SMALLTALK_REPLY` / `OUT_OF_SCOPE_REPLY` — fixed canned replies for greetings and
   off-topic messages. Never model output, so they cannot hallucinate (spec §10).
 - `format_context(chunks) -> str` — renders chunks as `[1] (Title — Section)\n<text>` …
