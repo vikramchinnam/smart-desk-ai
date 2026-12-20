@@ -21,6 +21,7 @@ module-level :data:`app` wires the production factory lazily, so importing this 
 """
 
 import json
+import logging
 import queue
 import threading
 import uuid
@@ -39,6 +40,9 @@ from smartdesk.retrieval.switch import SearchMode
 from smartdesk.wiring import build_conversation
 
 ConversationFactory = Callable[[], Conversation]
+
+
+_log = logging.getLogger(__name__)
 
 
 class ChatRequest(BaseModel):
@@ -179,6 +183,7 @@ def create_app(factory: ConversationFactory) -> FastAPI:
                 )
                 lines.put(json.dumps({"type": "reply", **final.model_dump(mode="json")}))
             except Exception:  # noqa: BLE001 - reported to the client as the stream's last line
+                _log.exception("Streamed turn failed")  # the details stay in the server log
                 lines.put(json.dumps({"type": "error", "detail": "The turn failed unexpectedly."}))
             finally:
                 lines.put(None)

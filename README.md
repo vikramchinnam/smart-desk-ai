@@ -16,7 +16,9 @@ capability. Those capabilities depend only on narrow seams — a `Retriever`, an
 a `TicketingPort` — so the production adapters (OpenAI, ChromaDB, Jira) are wired in one
 place ([`wiring.py`](src/smartdesk/wiring.py)) and swapped for fakes in tests. Every OpenAI
 and Jira call is wrapped by [`resilience`](src/smartdesk/resilience.py) for retry + graceful
-degradation.
+degradation. Every turn is traced: a recorder logs the route and each backend call, and the
+backend streams those events to the console as they happen (`POST /chat/stream`), so the
+live trace and audit log fill in step by step.
 
 ```mermaid
 flowchart TB
@@ -24,9 +26,11 @@ flowchart TB
         CLI["CLI<br/>ask · escalate · status · chat"]
         UI["Streamlit UI"]
     end
-    UI -->|"HTTP POST /chat"| API["FastAPI backend<br/>session registry"]
+    UI -->|"POST /chat/stream<br/>(NDJSON: trace events, then the reply)"| API["FastAPI backend<br/>session registry · /chat · /chat/stream"]
     API --> CONV
     CLI --> CONV["Conversation<br/>session memory"]
+    CONV --> TRACE["TraceRecorder<br/>route + every backend call"]
+    TRACE -.->|"each event as it is recorded"| API
 
     CONV --> GRAPH{{"LangGraph<br/>ingest → route"}}
     GRAPH -->|smalltalk / out_of_scope| CANNED["canned reply<br/>(never the model)"]
@@ -35,7 +39,7 @@ flowchart TB
     GRAPH -->|status / select| ST["status<br/>reporter-scoped read"]
     GRAPH --> CLASS["OpenAI intent classifier"]
 
-    ANS --> RET["Hybrid retriever<br/>dense + BM25 (RRF)"]
+    ANS --> RET["SwitchableRetriever (per session)<br/>dense · BM25 · hybrid RRF (default) · compare"]
     ANS --> LLM["OpenAI answerer"]
     RET --> EMB["OpenAI embeddings"]
     RET --> CHROMA[("ChromaDB index")]
@@ -81,8 +85,8 @@ uv run mypy src            # type-check
 ## Knowledge base & RAG
 
 The NovaTech knowledge base lives in [`kb/`](kb/), spanning the IT, HR, Onboarding, and
-Payroll domains in mixed formats, each document carrying `doc_id`, `title`, `domain`, and
-`doc_type` so every retrieved chunk is citable:
+Payroll domains in mixed formats (23 documents, 80 chunks once ingested), each document
+carrying `doc_id`, `title`, `domain`, and `doc_type` so every retrieved chunk is citable:
 
 - **Markdown** — prose policies, step-by-step procedures, and tables (`---` front-matter).
 - **JSON Q&A** — `faq` files; the HR set is reshaped to NovaTech from a public dataset
@@ -114,7 +118,7 @@ Grounding is gated twice: a retrieval-score threshold and the model's own self-a
 ## Evaluation
 
 Retrieval quality is measured against a doc-level-labelled gold set
-([`eval/gold_set.json`](eval/gold_set.json) — 50 questions, 37 answerable plus 13
+([`eval/gold_set.json`](eval/gold_set.json) — 58 questions, 45 answerable plus 13
 deliberately unanswerable negatives):
 
 ```bash
@@ -293,6 +297,8 @@ External calls fail, so SmartDesk is built to degrade rather than crash (spec §
 (KB answer with citations, escalation with human-in-the-loop, and status lookup) via both
 the CLI and the web UI — the script for the demo recording, runnable end to end with the
 fake ticketing backend and no Jira account.
+[`docs/SCREENSHOTS.md`](docs/SCREENSHOTS.md) shows all three flows (plus out-of-scope handling
+and hybrid search) as annotated screenshots of the console running against live Jira.
 
 ## Configuration
 

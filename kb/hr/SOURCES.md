@@ -11,6 +11,7 @@ dataset and reshaped to NovaTech Solutions.
   employer ("Kreeda Labs", "the company") to **NovaTech**, buckets the pairs into topics,
   and writes the JSON Q&A files. Re-run with `python scripts/build_hr_kb.py`.
 
-The hand-authored HR document (`leave-policy.md`) and all IT, Onboarding, and Payroll
+The hand-authored HR documents (`leave-policy.md`, `wfh-policy.md`,
+`reimbursement-policy.md`, `performance-review.md`) and all IT, Onboarding, and Payroll
 content are original NovaTech material (knowledge-base Option C: public dataset + authored
 guides).

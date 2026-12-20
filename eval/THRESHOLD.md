@@ -98,3 +98,29 @@ hallucination 0.000, over-escalation 0.027). This is expected for the same reaso
 hybrid: the re-ranker carries each chunk's dense cosine and only reorders, so the top-1
 confidence the gate reads is unchanged at the knee. So escalation would be unaffected either
 way — the decision to drop the re-ranker rests entirely on the retrieval ladder, not on T.
+
+## Update 2026-12-20 — expanded knowledge base: T kept at 0.40
+
+After three HR policies were added (work from home, expense reimbursement, performance
+review; 80 chunks across 23 documents) and the gold set grew to 45 answerable + 13
+unanswerable, the hybrid sweep (`smartdesk eval threshold --retriever hybrid`) reads:
+
+| T | Prec | Recall | F1 | Halluc | OverEsc |
+|---|---|---|---|---|---|
+| 0.40 (in use) | 0.909 | 0.769 | 0.833 | 0.231 | 0.022 |
+| 0.50 (sweep's F1 pick) | 0.812 | 1.000 | 0.897 | 0.000 | 0.067 |
+
+**The score gate alone no longer escalates every gap question at 0.40.** Three negatives
+now sit near the new documents: neg-08 (international per-diem, 0.46, nearest
+`hr-reimbursement-policy`), neg-09 (relocating to another office, 0.49, nearest
+`hr-wfh-policy`) and neg-11 (gym timings, 0.43, nearest `hr-wfh-policy`). The second gate
+catches them: the answer model replies with the insufficient-context sentence because the
+passages do not answer the question, so **all 13 negatives are still refused end to end**
+(checked with the live pipeline), and the 8 bare gap topics ("parking", "gym", …) are too.
+
+**Why T stays at 0.40.** Raising it to 0.50 would refuse three answerable questions
+instead of one: it-03 (0.388, already the known over-escalation), it-07 (lost
+authenticator phone, 0.464) and hr-16 (performance rating scale, 0.500). It would also put
+short topic messages such as "tax declaration" (0.50) on the edge. The two-gate design
+exists for exactly this case; the cost is that escalation of these three questions now
+depends on the model gate rather than on the score gate.

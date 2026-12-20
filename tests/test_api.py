@@ -5,8 +5,10 @@ per-session memory, citation serialisation, unknown-session handling — is exer
 API key, no network, and no real agent.
 """
 
+import json
 from datetime import datetime
 
+import pytest
 from fastapi.testclient import TestClient
 
 from smartdesk.agent.conversation import Reply
@@ -220,3 +222,18 @@ def test_chat_with_a_search_mode_the_session_cannot_switch_is_a_400() -> None:
     response = client.post("/chat", json={"message": "hi", "search_mode": "dense"})
     assert response.status_code == 400
     assert "fixed search mode" in response.json()["detail"]
+
+
+def test_chat_stream_logs_the_error_when_a_turn_crashes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _Crashing(_FakeConversation):
+        def send(self, message: str, on_event=None) -> Reply:  # type: ignore[no-untyped-def,override]
+            raise RuntimeError("database is locked")
+
+    client = TestClient(create_app(_Crashing))
+    with caplog.at_level("ERROR", logger="smartdesk.api.main"):
+        lines = client.post("/chat/stream", json={"message": "yes"}).text.splitlines()
+
+    assert json.loads(lines[-1])["type"] == "error"  # the client still gets a polite error
+    assert "database is locked" in caplog.text  # ... and the operator can see why

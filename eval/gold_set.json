@@ -176,6 +176,70 @@
     "reference_answer": "See the NovaTech Code of Conduct for expected standards of workplace behaviour."
   },
   {
+    "id": "hr-09",
+    "question": "What is the work-from-home policy?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-wfh-policy"],
+    "reference_answer": "Confirmed employees may work from home up to two days a week; Tuesday and Thursday are office anchor days."
+  },
+  {
+    "id": "hr-10",
+    "question": "Can I work from home while I'm still on probation?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-wfh-policy"],
+    "reference_answer": "No: employees on probation work from the office every day unless their manager agrees otherwise in writing."
+  },
+  {
+    "id": "hr-11",
+    "question": "What are the core hours when I work from home?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-wfh-policy"],
+    "reference_answer": "Core hours are 11:00 to 16:00 IST, when you must be reachable on Teams."
+  },
+  {
+    "id": "hr-12",
+    "question": "How do I submit a reimbursement?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-reimbursement-policy"],
+    "reference_answer": "Create a new claim in the Expenses section of the HR portal, attach itemised receipts, and submit within 30 days."
+  },
+  {
+    "id": "hr-13",
+    "question": "When will my expense claim be paid?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-reimbursement-policy"],
+    "reference_answer": "Claims approved by the 20th are paid with that month's salary; later approvals are paid the following month."
+  },
+  {
+    "id": "hr-14",
+    "question": "What happens if I lose a receipt for an expense?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-reimbursement-policy"],
+    "reference_answer": "Items up to 500 rupees can be claimed with a self-declaration and manager approval; larger items without a receipt are not reimbursed."
+  },
+  {
+    "id": "hr-15",
+    "question": "When does the performance review cycle happen?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-performance-review"],
+    "reference_answer": "The year runs April to March: goals in April, a mid-year check-in in October, and the annual review the following April."
+  },
+  {
+    "id": "hr-16",
+    "question": "What rating scale is used in performance reviews?",
+    "category": "HR",
+    "answerable": true,
+    "relevant_doc_ids": ["hr-performance-review"],
+    "reference_answer": "A five-point scale from 5 Exceptional to 1 Does not meet expectations, calibrated across each department."
+  },
+  {
     "id": "onb-01",
     "question": "What do I need to do on my first day at NovaTech?",
     "category": "Onboarding",

@@ -205,6 +205,31 @@ def test_email_map_record_is_idempotent() -> None:
     assert len(email_map.tickets_for("dana@novatech.example")) == 1
 
 
+def test_email_map_works_from_a_thread_other_than_the_one_that_opened_it(
+    tmp_path: object,
+) -> None:
+    # The API opens a session's map on one thread and runs each streamed turn on another;
+    # recording a created ticket there must not raise SQLite's same-thread error.
+    import threading
+
+    email_map = EmailTicketMap(str(tmp_path) + "/map.db")  # type: ignore[operator]
+    ticket = Ticket(id="SD-7", status=TicketStatus.OPEN, summary="Monitor flickers")
+    errors: list[BaseException] = []
+
+    def record() -> None:
+        try:
+            email_map.record("priya@novatech.example", ticket)
+        except BaseException as exc:  # noqa: BLE001 - surfaced by the assertion below
+            errors.append(exc)
+
+    worker = threading.Thread(target=record)
+    worker.start()
+    worker.join()
+
+    assert errors == []
+    assert [t.id for t in email_map.tickets_for("priya@novatech.example")] == ["SD-7"]
+
+
 def test_email_map_persists_across_connections(tmp_path: object) -> None:
     db = str(tmp_path / "tickets.db")  # type: ignore[operator]
     port = FakeTicketing()
