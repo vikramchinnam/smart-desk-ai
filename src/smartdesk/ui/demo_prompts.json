@@ -1,0 +1,211 @@
+{
+  "groups": [
+    {
+      "title": "Meaning beats keywords",
+      "blurb": "Dense search matches what you mean, even when you use none of the document's words. BM25 alone needs the words themselves.",
+      "prompts": [
+        {
+          "text": "what happens if I don't agree with my score?",
+          "mode": "bm25",
+          "intent": "answer",
+          "note": "BM25 alone finds nothing above the 0.40 cut-off and offers a ticket. Switch to Dense and send it again: it answers from the performance review policy.",
+          "expect": {
+            "dense": {
+              "answered": true,
+              "doc": "hr-performance-review"
+            },
+            "bm25": {
+              "answered": false
+            }
+          }
+        },
+        {
+          "text": "I lost the phone with my authenticator app - how do I get back in?",
+          "mode": "bm25",
+          "intent": "answer",
+          "note": "BM25 alone ranks the general IT FAQ first (see the trace); dense and hybrid go straight to the MFA guide.",
+          "expect": {
+            "dense": {
+              "answered": true,
+              "doc": "it-mfa-setup"
+            },
+            "bm25": {
+              "answered": true,
+              "doc": "it-support-faq"
+            },
+            "hybrid": {
+              "answered": true,
+              "doc": "it-mfa-setup"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "Exact words help",
+      "blurb": "A product name or the document's own wording lifts the most specific document to the top. This is what hybrid adds.",
+      "prompts": [
+        {
+          "text": "Where do I download GlobalReach?",
+          "mode": "compare",
+          "intent": "answer",
+          "note": "Dense alone ranks the general IT FAQ first; hybrid ranks the GlobalReach VPN setup guide first.",
+          "expect": {
+            "dense": {
+              "answered": true,
+              "doc": "it-support-faq"
+            },
+            "hybrid": {
+              "answered": true,
+              "doc": "it-vpn-setup"
+            }
+          }
+        },
+        {
+          "text": "What do I need to do on my first day at NovaTech?",
+          "mode": "compare",
+          "intent": "answer",
+          "note": "Dense alone ranks the welcome handbook first; hybrid ranks the day-one checklist first.",
+          "expect": {
+            "dense": {
+              "answered": true,
+              "doc": "onboarding-welcome-handbook"
+            },
+            "hybrid": {
+              "answered": true,
+              "doc": "onboarding-day-one"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "Hybrid has a cost",
+      "blurb": "BM25 can lift an unrelated document to the top. The answer stays right because only passages above the cut-off reach the answer model.",
+      "prompts": [
+        {
+          "text": "2FA",
+          "mode": "compare",
+          "intent": "answer",
+          "note": "Hybrid ranks the code of conduct first; dense alone ranks the MFA guide first. SmartDesk still answers from the MFA guide. Try BM25 alone: it refuses.",
+          "expect": {
+            "dense": {
+              "answered": true,
+              "doc": "it-mfa-setup"
+            },
+            "bm25": {
+              "answered": false
+            },
+            "hybrid": {
+              "answered": true,
+              "doc": "hr-code-of-conduct"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "Every mode agrees",
+      "blurb": "Clear questions find the same document whichever search you pick.",
+      "prompts": [
+        {
+          "text": "tax declaration",
+          "intent": "answer",
+          "note": "A bare topic: SmartDesk gives a short overview from the tax declaration guide.",
+          "expect": {
+            "dense": {
+              "answered": true,
+              "doc": "payroll-tax-declaration"
+            },
+            "bm25": {
+              "answered": true,
+              "doc": "payroll-tax-declaration"
+            },
+            "hybrid": {
+              "answered": true,
+              "doc": "payroll-tax-declaration"
+            }
+          }
+        },
+        {
+          "text": "How much is the home internet allowance?",
+          "intent": "answer",
+          "note": "Answered from the WFH policy, with a citation.",
+          "expect": {
+            "dense": {
+              "answered": true,
+              "doc": "hr-wfh-policy"
+            },
+            "bm25": {
+              "answered": true,
+              "doc": "hr-wfh-policy"
+            },
+            "hybrid": {
+              "answered": true,
+              "doc": "hr-wfh-policy"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "Safely refused",
+      "blurb": "Deliberate gaps in the knowledge base (kb/GAPS.md). Nothing clears the cut-off in any mode, so SmartDesk offers a ticket instead of guessing.",
+      "prompts": [
+        {
+          "text": "How do I connect to the office printer?",
+          "intent": "answer",
+          "note": "Refused in every mode, with a ticket offered.",
+          "expect": {
+            "dense": {
+              "answered": false
+            },
+            "bm25": {
+              "answered": false
+            },
+            "hybrid": {
+              "answered": false
+            }
+          }
+        },
+        {
+          "text": "How do I book a business trip and apply for a visa?",
+          "intent": "answer",
+          "note": "Refused in every mode, with a ticket offered.",
+          "expect": {
+            "dense": {
+              "answered": false
+            },
+            "bm25": {
+              "answered": false
+            },
+            "hybrid": {
+              "answered": false
+            }
+          }
+        }
+      ]
+    },
+    {
+      "title": "Tickets and everything else",
+      "blurb": "The other flows. Search mode makes no difference here.",
+      "prompts": [
+        {
+          "text": "My monitor keeps flickering, how do I fix it?",
+          "intent": "answer",
+          "note": "Not in the knowledge base: reply yes, then give an email, to draft and confirm a ticket."
+        },
+        {
+          "text": "What's the status of my tickets?",
+          "intent": "status",
+          "note": "Lists the tickets for the session's email, asking for it first if needed."
+        },
+        {
+          "text": "What's the weather in Paris today?",
+          "intent": "out_of_scope",
+          "note": "Out of scope: a fixed reply, and the answer model is never called."
+        }
+      ]
+    }
+  ]
+}

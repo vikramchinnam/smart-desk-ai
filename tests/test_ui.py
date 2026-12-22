@@ -15,9 +15,11 @@ import httpx
 import pytest
 from streamlit.testing.v1 import AppTest
 
+from smartdesk.agent.intents import Intent
 from smartdesk.agent.trace import Component, TraceEvent
 from smartdesk.models import Citation
 from smartdesk.ui import streamlit_app
+from smartdesk.ui.demo_prompts import DemoPrompt
 
 _APP = str(Path(streamlit_app.__file__))
 
@@ -582,3 +584,35 @@ def test_app_starts_a_new_session_when_the_old_one_has_expired(
     assert at.session_state.session_id == "new"
     last = at.session_state.messages[-1]["text"]
     assert last.startswith("reply 3") and "started a new one" in last
+
+
+# -- "Try these" demo prompts --------------------------------------------------------------
+
+
+def test_demo_caption_and_toast_name_the_mode_and_what_to_expect() -> None:
+    switching = DemoPrompt(text="2FA", mode="compare", intent=Intent.ANSWER, note="Watch #1.")
+    anywhere = DemoPrompt(text="hi", intent=Intent.ANSWER, note="Fixed reply.")
+
+    assert streamlit_app.demo_caption(switching) == "**Switches to Compare** · Watch #1."
+    assert streamlit_app.demo_caption(anywhere) == "**Any mode** · Fixed reply."
+    assert streamlit_app.demo_toast(switching) == "Sent with Compare search. Watch #1."
+    assert streamlit_app.demo_toast(anywhere) == "Sent. Fixed reply."
+
+
+def test_clicking_a_demo_prompt_switches_the_search_mode_and_sends_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    final = {"session_id": "sess-1", "reply": "Set up MFA with NovaAuth.", "citations": []}
+    stream_calls = _patch_stream(monkeypatch, lambda _p: _ndjson(final))
+    at = AppTest.from_file(_APP, default_timeout=15).run()
+
+    [demo] = [b for b in at.button if b.label == "2FA"]
+    demo.click().run()
+
+    assert not at.exception
+    assert [payload for _url, payload in stream_calls] == [
+        {"message": "2FA", "search_mode": "compare"}
+    ]
+    assert at.session_state.search_mode == "compare"  # the selector shows the mode used
+    rendered = " ".join(block.value for block in at.markdown)
+    assert "Set up MFA with NovaAuth." in rendered

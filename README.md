@@ -125,6 +125,7 @@ deliberately unanswerable negatives):
 uv run smartdesk eval retrieval    # Hit@k and MRR per category and overall, at k in {1,3,5,10}
 uv run smartdesk eval threshold    # sweep the escalation threshold T; precision/recall/hallucination
 uv run smartdesk eval generation   # Ragas: faithfulness, relevance, context precision/recall
+uv run smartdesk eval demo-prompts # the console's "Try these" prompts still do what they promise
 ```
 
 `eval retrieval` reports the **dense baseline** — the control every later retrieval change
@@ -210,13 +211,25 @@ The same agent is exposed over a **FastAPI** backend and driven from a **Streaml
 client, so all three flows can be exercised in a browser. The CLI path above remains the
 seam tests and eval drive.
 
-The page is laid out as a console: the chat on the left; on the right a **Live trace** of the
+The page is laid out as a console that fits the window (only the panels scroll): the chat on
+the left; on the right a **Live trace** of the
 last turn (the route chosen, then each backend call: intent classifier, knowledge-base search,
 answer model, ticketing) and a running **Audit log** of every backend call this session, with
 the email each ticketing call ran as. A header shows the current flow and the session's email.
 A **Knowledge-base search** selector above the trace picks how each turn searches: **Dense**
 (meaning only), **BM25** (keywords only), **Hybrid** (both fused, the default) or **Compare**
 (answers with hybrid and adds a trace step listing dense alone's ranking beside the hybrid's).
+
+A **Try these** panel holds ready-made demo prompts grouped by what they show: meaning beats
+keywords (dense answers where BM25 alone refuses), exact words help (hybrid ranks the most
+specific document first), hybrid has a cost (BM25 lifts an unrelated document to #1, yet the
+answer stays right), every mode agrees, deliberate gaps safely refused, and the ticket and
+out-of-scope flows. Clicking one switches the search mode if needed and sends it, with a note
+on what to expect. The prompts live in
+[`src/smartdesk/ui/demo_prompts.json`](src/smartdesk/ui/demo_prompts.json), and
+`smartdesk eval demo-prompts` re-checks every claim against the live index and intent
+classifier (the route each prompt takes, and per search mode whether it is answered or
+refused and which document ranks first, flagging any within 0.03 of the cut-off).
 
 ```bash
 uv run smartdesk serve                                   # FastAPI backend on :8000

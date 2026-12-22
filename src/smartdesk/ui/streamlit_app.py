@@ -10,7 +10,9 @@ The page is laid out as a console: a header bar (current flow, the session's emp
 chat on the left, and on the right a **Live trace** of the last turn (route, then each
 backend call) and a running **Audit log** of every backend call this session — both built
 from the backend's trace (see :mod:`smartdesk.agent.trace`). Each turn goes through
-``/chat/stream``, so the live trace fills in step by step while the Agent works.
+``/chat/stream``, so the live trace fills in step by step while the Agent works. A **Try
+these** panel offers ready-made demo prompts (:mod:`smartdesk.ui.demo_prompts`), grouped by
+what they show; clicking one switches the search mode if needed and sends it.
 
 Run it with::
 
@@ -27,15 +29,18 @@ import html
 import json
 import logging
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from functools import cache
 from typing import cast
 
 import httpx
 
 from smartdesk.agent.trace import TraceEvent
 from smartdesk.models import Citation
+from smartdesk.ui.demo_prompts import DemoGroup, DemoPrompt, DemoPromptsError, load_demo_prompts
 
 _DEFAULT_API_URL = "http://localhost:8000"
 _GREETING = (
@@ -417,6 +422,7 @@ def header_html(
 
 
 _STEP_DELAY = 0.15  # seconds between live-trace steps appearing, for a new turn
+_UNLOCK_DELAY = 0.8  # seconds to let the last step fade in before the page is redrawn
 _MESSAGE_PREVIEW = 70  # characters of the Employee's message shown in an audit turn header
 
 
@@ -474,7 +480,10 @@ def trace_html(
         if pending:
             rows.append('<div class="sd-link sd-link-loading"></div>' + _LOADER)
         body = "".join(rows)
-    return f'<div class="sd-card"><div class="sd-label">Live trace</div>{body}</div>'
+    return (
+        '<div class="sd-card sd-trace"><div class="sd-label">Live trace</div>'
+        f'<div class="sd-trace-scroll"><div>{body}</div></div></div>'
+    )
 
 
 def _detail_html(detail: str) -> str:
@@ -528,33 +537,43 @@ _CSS = """
 <style>
 .stApp { background: #f3f2ee; color: #1d1d1b; }
 header[data-testid="stHeader"] { background: transparent; }
-.block-container { padding-top: 1.2rem; max-width: 1500px; }
+/* Fit the window: the header, the toolbar and the chat input take a fixed height and both
+   columns share what is left (--sd-panel-h), so only the panels scroll, never the page. */
+:root { --sd-panel-h: max(320px, calc(100vh - 228px)); }
+.block-container { padding-top: .6rem; padding-bottom: 0; max-width: 1500px; }
+[data-testid="stBottomBlockContainer"] { padding-top: .5rem; padding-bottom: .9rem;
+  max-width: 1500px; }
 .sd-header { display: flex; align-items: center; justify-content: space-between;
-  background: #fbfaf7; border: 1px solid #e6e4de; border-radius: 14px; padding: 14px 24px;
-  margin-bottom: 14px; box-shadow: inset 0 -3px 0 0 #e6e4de; }
-.sd-brand { font-weight: 700; font-size: 1.3rem; color: #1d1d1b; margin-right: 12px; }
+  background: #fbfaf7; border: 1px solid #e6e4de; border-radius: 14px; padding: 8px 20px;
+  box-shadow: inset 0 -3px 0 0 #e6e4de; }
+.sd-brand { font-weight: 700; font-size: 1.15rem; color: #1d1d1b; margin-right: 12px; }
 .sd-date { color: #8a8780; }
-.sd-pill { background: #ecebe6; color: #1d1d1b; border-radius: 999px; padding: 6px 18px;
+.sd-pill { background: #ecebe6; color: #1d1d1b; border-radius: 999px; padding: 4px 16px;
   font-weight: 500; }
 .sd-user { display: flex; align-items: center; gap: 12px; }
-.sd-avatar { width: 42px; height: 42px; border-radius: 50%; background: #1f8a63; color: #fff;
+.sd-avatar { width: 36px; height: 36px; border-radius: 50%; background: #1f8a63; color: #fff;
   display: flex; align-items: center; justify-content: center; font-weight: 600; }
 .sd-name { font-weight: 600; color: #1d1d1b; }
 .sd-role { color: #8a8780; font-size: .85rem; }
 .sd-label { letter-spacing: .1em; font-size: .78rem; color: #8a8780; font-weight: 600;
-  text-transform: uppercase; margin-bottom: 14px; }
-.sd-card { background: #fff; border: 1px solid #e6e4de; border-radius: 14px; padding: 20px 24px;
-  margin-bottom: 14px; }
-.sd-step { display: flex; align-items: center; gap: 24px; }
-.sd-box { flex: 0 0 300px; background: #effaf5; border: 1px solid #bfe3d2; border-radius: 10px;
-  padding: 14px 18px; font-weight: 500; color: #1d1d1b; }
+  text-transform: uppercase; margin-bottom: 10px; }
+.sd-card { background: #fff; border: 1px solid #e6e4de; border-radius: 14px; padding: 14px 20px; }
+/* trace: scrolls inside the card, anchored to the newest step (column-reverse) */
+.sd-trace { display: flex; flex-direction: column; box-sizing: border-box;
+  max-height: calc(var(--sd-panel-h) * .62); }
+.sd-trace-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex;
+  flex-direction: column-reverse; scrollbar-width: thin; }
+.sd-trace-scroll > div { margin-bottom: auto; }  /* top-aligned when it fits */
+.sd-step { display: flex; align-items: center; gap: 18px; }
+.sd-box { flex: 0 0 210px; background: #effaf5; border: 1px solid #bfe3d2; border-radius: 9px;
+  padding: 6px 14px; font-weight: 500; color: #1d1d1b; font-size: .93rem; }
 .sd-box.sd-routing { border-style: dashed; }
 .sd-box.sd-fail { background: #fdf1ef; border-color: #eab6ad; }
 .sd-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
   background: #1f8a63; margin-right: 12px; vertical-align: middle; }
 .sd-fail .sd-dot { background: #c8553d; }
-.sd-detail { color: #1f7a58; white-space: pre-line; }
-.sd-link { width: 1px; height: 16px; background: #cfcdc6; margin-left: 150px; }
+.sd-detail { color: #1f7a58; white-space: pre-line; font-size: .93rem; line-height: 1.35; }
+.sd-link { width: 1px; height: 8px; background: #cfcdc6; margin-left: 105px; }
 .sd-empty { color: #8a8780; }
 /* live trace: steps arrive one after another for a new turn */
 @keyframes sd-fade-up { from { opacity: 0; transform: translateY(8px); }
@@ -566,7 +585,7 @@ header[data-testid="stHeader"] { background: transparent; }
 @keyframes sd-bounce { 0%, 80%, 100% { opacity: .25; transform: translateY(0); }
   40% { opacity: 1; transform: translateY(-3px); } }
 .sd-loading { display: flex; align-items: center; gap: 10px; color: #8a8780;
-  padding: 10px 18px; animation: sd-fade-up .3s ease-out; }
+  padding: 6px 14px; animation: sd-fade-up .3s ease-out; }
 .sd-dots { display: inline-flex; gap: 4px; }
 .sd-dots i { width: 6px; height: 6px; border-radius: 50%; background: #1f8a63;
   animation: sd-bounce 1.2s ease-in-out infinite; }
@@ -576,13 +595,14 @@ header[data-testid="stHeader"] { background: transparent; }
 .sd-box { transition: box-shadow .2s ease, transform .2s ease; }
 .sd-box:hover { box-shadow: 0 2px 10px rgba(31, 138, 99, .15); transform: translateX(2px); }
 /* audit log: scrolls inside the card, newest turn first */
-.sd-audit { background: #1d1d1b; border-radius: 14px; padding: 20px 24px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85rem; }
+.sd-audit { background: #1d1d1b; border-radius: 14px; padding: 14px 20px; height: 100%;
+  box-sizing: border-box; display: flex; flex-direction: column;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; }
 .sd-label-dark { color: #a3a199; font-family: inherit; margin-bottom: 0; }
 .sd-audit-head { display: flex; justify-content: space-between; align-items: baseline;
-  margin-bottom: 12px; }
+  margin-bottom: 8px; }
 .sd-audit-count { color: #7d7b75; font-size: .78rem; }
-.sd-audit-scroll { max-height: 280px; overflow-y: auto; padding-right: 8px;
+.sd-audit-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 8px;
   scrollbar-width: thin; scrollbar-color: #4a4944 transparent; }
 .sd-audit-scroll::-webkit-scrollbar { width: 6px; }
 .sd-audit-scroll::-webkit-scrollbar-thumb { background: #4a4944; border-radius: 3px; }
@@ -614,6 +634,26 @@ header[data-testid="stHeader"] { background: transparent; }
   .sd-dots i { opacity: .7; }
 }
 .st-key-chat_panel { background: #fff; border-radius: 14px; }
+/* Streamlit sizes a container through the wrapper around it, so the height goes there. */
+[data-testid="stLayoutWrapper"]:has(> .st-key-chat_panel),
+[data-testid="stLayoutWrapper"]:has(> .st-key-side_panel) {
+  height: var(--sd-panel-h) !important; flex: 0 0 var(--sd-panel-h) !important; }
+/* right column: the trace takes the height it needs (up to 60%), the audit log the rest */
+.st-key-side_panel { flex-wrap: nowrap; }
+.st-key-side_panel > div:first-child { flex: 0 0 auto; }
+.st-key-side_panel > div:last-child { flex: 1 1 0; min-height: 110px; }
+.st-key-side_panel > div:last-child [data-testid="stHtml"],
+.st-key-side_panel > div:last-child [data-testid="stHtml"] > div { height: 100%; }
+/* toolbar row under the header */
+.st-key-toolbar { align-items: center; gap: 14px; }
+.st-key-toolbar [data-testid="stCaptionContainer"] { margin: 0; }
+.sd-toolbar-label { color: #8a8780; font-size: .85rem; white-space: nowrap; }
+/* "Try these" panel: wide enough for a prompt and its note on two lines */
+[data-testid="stPopoverBody"]:has(.st-key-demo_panel) { width: min(620px, 90vw); }
+.st-key-demo_panel [data-testid="stButton"] button,
+.st-key-demo_panel [data-testid="stButton"] button * { justify-content: flex-start;
+  text-align: left; }
+.st-key-demo_panel [data-testid="stCaptionContainer"] { margin-top: -6px; }
 [data-testid="stAppDeployButton"] { display: none; }
 .st-key-chat_panel [data-testid="stChatMessage"] { background: transparent; padding: 4px 0;
   display: flex; justify-content: flex-start; }
@@ -643,6 +683,29 @@ _SEARCH_MODES = {
 }
 
 
+def demo_caption(prompt: DemoPrompt) -> str:
+    """The line under a demo prompt in the panel: the mode it switches to, then what to expect."""
+    mode = f"Switches to {_SEARCH_MODES[prompt.mode][0]}" if prompt.mode else "Any mode"
+    return f"**{mode}** · {prompt.note}"
+
+
+def demo_toast(prompt: DemoPrompt) -> str:
+    """The note shown when a demo prompt is sent."""
+    if prompt.mode:
+        return f"Sent with {_SEARCH_MODES[prompt.mode][0]} search. {prompt.note}"
+    return f"Sent. {prompt.note}"
+
+
+@cache
+def _demo_groups() -> list[DemoGroup]:
+    """The demo prompts, read once; none (so no panel) if the file is missing or malformed."""
+    try:
+        return load_demo_prompts()
+    except DemoPromptsError as exc:
+        _log.warning("No demo prompts: %s", exc)
+        return []
+
+
 def run() -> None:
     """Render the Streamlit chat UI. Executes only under ``streamlit run`` (see module docs)."""
     import streamlit as st
@@ -662,18 +725,59 @@ def run() -> None:
     state.setdefault("steps", [])
     state.setdefault("audit", [])  # list[AuditTurn]
 
-    header_slot = st.empty()
-    left, right = st.columns([1, 1.05], gap="medium")
-    with right:
+    def queue_demo(prompt: DemoPrompt) -> None:
+        """A demo prompt was clicked: switch the search mode, and send it on this rerun."""
+        if prompt.mode:
+            state.search_mode = prompt.mode
+        state.queued_demo = prompt
+        # A popover under a new key starts closed: the panel shuts so the reply is in view.
+        state.demo_round = state.get("demo_round", 0) + 1
+
+    def draw_toolbar(busy: bool) -> str:
+        """The demo prompts and the search-mode switch; returns the chosen mode. ``busy``
+        (a message is being sent this run) locks both, since changing either reruns the page
+        and would cut the streaming reply off."""
+        if groups := _demo_groups():
+            with (
+                st.popover(
+                    "Try these",
+                    icon=":material/lightbulb:",
+                    key=f"demo_popover_{state.get('demo_round', 0)}",
+                    disabled=busy,
+                ),
+                st.container(height=460, key="demo_panel", gap="small"),
+            ):
+                for g, group in enumerate(groups):
+                    st.markdown(f"**{group.title}**")
+                    st.caption(group.blurb)
+                    for i, demo in enumerate(group.prompts):
+                        st.button(
+                            demo.text,
+                            key=f"demo-{g}-{i}",
+                            on_click=queue_demo,
+                            args=(demo,),
+                            width="stretch",
+                        )
+                        st.caption(demo_caption(demo))
+        st.html('<span class="sd-toolbar-label">Knowledge-base search</span>', width="content")
         chosen = st.segmented_control(
             "Knowledge-base search",
             options=list(_SEARCH_MODES),
             format_func=lambda mode: _SEARCH_MODES[mode][0],
             default="hybrid",
             key="search_mode",
+            label_visibility="collapsed",
+            disabled=busy,
         )
-        search_mode = chosen or "hybrid"  # clicking the selected option clears it
-        st.caption(_SEARCH_MODES[search_mode][1])
+        mode = chosen or "hybrid"  # clicking the selected option clears it
+        st.caption(_SEARCH_MODES[mode][1])
+        return mode
+
+    header_slot = st.empty()
+    # Drawn further down, once we know whether a message is being sent this run.
+    toolbar = st.container(horizontal=True, vertical_alignment="center", key="toolbar")
+    left, right = st.columns([1, 1.05], gap="medium")
+    with right, st.container(key="side_panel", gap="small"):
         trace_slot = st.empty()
         audit_slot = st.empty()
 
@@ -695,6 +799,12 @@ def run() -> None:
                         st.markdown(citations_markdown(turn["citations"]))
 
     prompt = st.chat_input("Ask a question, describe an issue, or check your tickets…")
+    queued = state.pop("queued_demo", None)
+    if not prompt and queued is not None:
+        prompt = queued.text
+        st.toast(demo_toast(queued), icon=":material/lightbulb:")
+    with toolbar:
+        search_mode = draw_toolbar(busy=bool(prompt))
     if prompt:
         state.messages.append({"role": "user", "text": prompt, "citations": []})
         with chat.chat_message("user"):
@@ -756,6 +866,9 @@ def run() -> None:
                 if trace:
                     state.audit = [*state.audit, AuditTurn(sent_at, prompt, trace)]
                 render(animate_from=shown)  # the steps already shown stay; the Reply fades in
+        # Redraw once the turn is over, so the toolbar locked for it unlocks again.
+        time.sleep(_UNLOCK_DELAY)
+        st.rerun()
 
 
 if __name__ == "__main__":

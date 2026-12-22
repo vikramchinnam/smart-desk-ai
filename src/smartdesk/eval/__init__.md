@@ -11,6 +11,8 @@ retrieval evaluation ([`retrieval.py`](retrieval.md)).
 - [`gold.py`](gold.md) — load and validate `eval/gold_set.json` into `GoldQuestion`s.
 - [`retrieval.py`](retrieval.md) — score a retriever: Hit@k and MRR, overall and per
   category, at `k` in `{1, 3, 5, 10}`.
+- [`demo_prompts.py`](demo_prompts.md) — check the console's demo prompts still route and
+  search the way their notes promise.
 
 ## Why it's shaped this way
 
