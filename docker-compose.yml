@@ -30,7 +30,12 @@ services:
     ports:
       - "8000:8000"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      # Python, not curl: the slim image ships no curl. urlopen raises (exit 1) unless 2xx.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"
       interval: 10s
       timeout: 3s
       retries: 12

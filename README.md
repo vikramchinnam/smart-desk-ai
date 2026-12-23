@@ -336,8 +336,13 @@ backend becoming ready. For a real Jira, set `TICKETING_BACKEND=jira` and the `J
 your shell or a local `.env` (Compose reads it automatically). See
 [`docker-compose.yml`](docker-compose.yml) and [`docker/entrypoint.sh`](docker/entrypoint.sh).
 
-> The image uses the full `python:3.12` base so native wheels build reliably; slimming it
-> (multi-stage, `-slim` base) behind a verified build is a worthwhile follow-up.
+The image is a two-stage build on `python:3.12-slim` (**1.68 GB**, down from 3.1 GB on the
+full `python:3.12` base). The build stage holds the compiler and installs into a virtualenv,
+and only that virtualenv and the app's files reach the runtime image. Most of what remains is
+dependencies (`pyarrow`, `kubernetes` and `onnxruntime` arrive via Streamlit and ChromaDB).
+The services run as the unprivileged `smartdesk` user. The container starts as root only so
+the entrypoint can hand `/data` to that user, which also fixes a volume created by an older,
+root-run image in place, so no `docker compose down -v` is needed.
 
 ## Robustness
 
