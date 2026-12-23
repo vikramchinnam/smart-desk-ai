@@ -301,6 +301,10 @@ business logic, only a session registry and HTTP schemas:
   comment to one of their own tickets, then return it again (the card's Post comment).
 - `POST /cache/clear` — empty the shared answer cache; returns `{"cleared": n}` (the
   console's **Resilience drills → Clear answer cache**).
+- `GET /sessions` — the session limits and counts: `ttl_seconds`, `max_sessions`, `active`,
+  `expired`, `evicted`. `POST /sessions/limits` with `{"ttl_seconds", "max_sessions"}` changes
+  them until restart (the console's **Resilience drills → Session limits**). A request on an
+  ended session gets 404 with `X-Session-Ended: expired | evicted | unknown`.
 - `POST /chat/stream` — the same request, but the turn streams as newline-delimited JSON: one
   `{"type": "event", "event": …}` line per trace step the moment it happens, then a final
   `{"type": "reply", …}` line with the `/chat` fields. The Streamlit UI uses this to fill in
@@ -374,6 +378,14 @@ External calls fail, so SmartDesk is built to degrade rather than crash (spec §
   The trace marks the failed call red ("Unavailable: replied politely, nothing lost") and
   the audit log shows it as `…!`. The API takes the same drill as the `simulate_outage`
   request field.
+- **Bounded sessions.** Each browser tab's conversation lives in the backend's memory, so an
+  idle session expires after `SESSION_TTL_SECONDS` (default 3600) and at most
+  `SESSION_MAX_COUNT` (default 500) live at once; the least recently used is closed to make
+  room. A message on an ended session starts a new one, and the chat says why ("expired after
+  being idle" or "closed to make room"). **Resilience drills → Session limits** shows how many
+  are live and changes both limits on the fly (e.g. 30 s, or a cap of 1 with a second tab),
+  until the backend restarts (`GET /sessions`, `POST /sessions/limits`; see
+  [`sessions.py`](src/smartdesk/api/sessions.md)).
 - **Never fabricates.** Greetings, small talk, and out-of-scope messages get deterministic
   canned replies (never the model), and the two-gate grounding means a knowledge-base miss
   is an explicit refusal + ticket offer, not an invented answer.
@@ -396,7 +408,9 @@ default `jira`) selects the ticketing adapter; the `JIRA_*` keys are required on
 `jira` backend. `RETRIEVER` (`hybrid` | `dense`, default `hybrid`) sets the search mode a new
 session starts in; the console's selector (or `/chat`'s `search_mode`) switches it per turn,
 including to BM25-only and Compare. `ANSWER_CACHE_TTL_SECONDS` (default 3600, 0 turns it
-off) and `ANSWER_CACHE_MAX_ENTRIES` (default 256) control the answer cache. In hybrid mode the live trace shows a "BM25 + RRF
+off) and `ANSWER_CACHE_MAX_ENTRIES` (default 256) control the answer cache.
+`SESSION_TTL_SECONDS` (default 3600, 0 never expires) and `SESSION_MAX_COUNT` (default 500)
+bound the backend's sessions. In hybrid mode the live trace shows a "BM25 + RRF
 fusion" step saying what BM25 moved up or down versus dense alone (the two rankings are fused by
 Reciprocal Rank Fusion, `1/(60+rank)` summed). BM25-only ranks by keywords
 but still scores each passage by its dense similarity, because BM25 scores aren't on the 0–1

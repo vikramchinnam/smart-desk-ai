@@ -19,8 +19,12 @@ class ConfigError(RuntimeError):
     """Raised when required configuration is missing or invalid."""
 
 
-class Settings(BaseSettings):
-    """Runtime configuration, populated from environment variables / ``.env``."""
+class SessionSettings(BaseSettings):
+    """The backend's session limits: loadable on their own, with no secrets required.
+
+    The API builds its session registry at import time, before (and without) the keys the
+    rest of :class:`Settings` requires, so these live in a base class it can load alone.
+    """
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -28,6 +32,15 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    # Sessions (``smartdesk serve``): an idle session expires after this many seconds (0 never
+    # expires), and at most this many live at once (the least recently used makes room).
+    session_ttl_seconds: int = Field(default=3600, ge=0)
+    session_max_count: int = Field(default=500, ge=1)
+
+
+class Settings(SessionSettings):
+    """Runtime configuration, populated from environment variables / ``.env``."""
 
     # OpenAI
     openai_api_key: str
@@ -95,6 +108,18 @@ class Settings(BaseSettings):
         return data
 
 
+def get_session_settings(env_file: str | None = ".env") -> SessionSettings:
+    """Load the session limits alone (no secrets needed).
+
+    Raises:
+        ConfigError: naming any invalid key.
+    """
+    try:
+        return SessionSettings(_env_file=env_file)
+    except ValidationError as exc:
+        raise ConfigError(_describe(exc)) from exc
+
+
 def get_settings(env_file: str | None = ".env") -> Settings:
     """Load and validate configuration.
 
@@ -105,19 +130,24 @@ def get_settings(env_file: str | None = ".env") -> Settings:
     try:
         return Settings(_env_file=env_file)
     except ValidationError as exc:
-        missing = [
-            str(err["loc"][0]).upper()
-            for err in exc.errors()
-            if err["type"] == "missing" and err["loc"]
-        ]
-        other = [
-            f"{str(err['loc'][0]).upper()} ({err['msg']})"
-            for err in exc.errors()
-            if err["type"] != "missing" and err["loc"]
-        ]
-        problems = missing + other
-        detail = ", ".join(problems) if problems else str(exc)
-        raise ConfigError(
-            f"Invalid configuration: {detail}. "
-            "Set these in your environment or .env (see .env.example)."
-        ) from exc
+        raise ConfigError(_describe(exc)) from exc
+
+
+def _describe(exc: ValidationError) -> str:
+    """One message naming every missing or invalid key."""
+    missing = [
+        str(err["loc"][0]).upper()
+        for err in exc.errors()
+        if err["type"] == "missing" and err["loc"]
+    ]
+    other = [
+        f"{str(err['loc'][0]).upper()} ({err['msg']})"
+        for err in exc.errors()
+        if err["type"] != "missing" and err["loc"]
+    ]
+    problems = missing + other
+    detail = ", ".join(problems) if problems else str(exc)
+    return (
+        f"Invalid configuration: {detail}. "
+        "Set these in your environment or .env (see .env.example)."
+    )

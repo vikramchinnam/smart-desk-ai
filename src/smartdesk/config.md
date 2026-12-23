@@ -15,9 +15,13 @@ set rather than failing deep in a later call (spec §1 "Validation by type", §1
   (`"hybrid"` | `"dense"`, default `"hybrid"`: the mode a session starts in; clients can switch
   per turn, see [`switch.md`](retrieval/switch.md)), the answer cache
   (`answer_cache_ttl_seconds`, default 3600, 0 turns it off; `answer_cache_max_entries`, default
-  256; see [`cache.md`](agent/cache.md)), Jira
+  256; see [`cache.md`](agent/cache.md)), the backend's session limits
+  (`session_ttl_seconds`, default 3600, 0 never expires; `session_max_count`, default 500; see
+  [`sessions.md`](api/sessions.md)), Jira
   (`jira_*`), and storage (`chroma_path`, default `./.chroma`).
 - `get_settings(env_file=".env") -> Settings` — load + validate.
+- `SessionSettings` / `get_session_settings(env_file=".env")`: just the session limits, loadable
+  with no secrets. `Settings` extends it. The API reads it at import, before any key is needed.
 - `ConfigError` — raised with a message listing all missing/invalid keys.
 
 ## Why it's shaped this way

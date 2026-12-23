@@ -3,7 +3,8 @@
 The backend is deliberately thin. It owns no business logic — every turn is delegated to a
 :class:`~smartdesk.agent.conversation.Conversation`, the same object the ``chat`` CLI drives
 — and adds only what a network front door needs: a session registry so each browser client
-keeps its own multi-turn memory, and request/response schemas.
+keeps its own multi-turn memory (bounded by an idle time-to-live and a cap, see
+:mod:`smartdesk.api.sessions`), and request/response schemas.
 
 Why a server-side session registry rather than a stateless endpoint? A ``Conversation``
 holds live Pydantic domain state across turns (an in-flight ticket draft awaiting
@@ -24,7 +25,7 @@ import json
 import logging
 import queue
 import threading
-import uuid
+import time
 from collections.abc import Callable, Iterator
 from typing import Any, Literal
 
@@ -35,7 +36,8 @@ from pydantic import BaseModel, Field
 from smartdesk.agent.cache import AnswerCache
 from smartdesk.agent.conversation import Conversation, NoDraftError, Reply, TicketEdits
 from smartdesk.agent.trace import TraceEvent
-from smartdesk.config import Settings, get_settings
+from smartdesk.api.sessions import SessionEnded, SessionLimits, SessionRegistry, SessionStats
+from smartdesk.config import Settings, get_session_settings, get_settings
 from smartdesk.models import Citation, Ticket, TicketDraft
 from smartdesk.resilience import Outage, simulated_outage
 from smartdesk.retrieval.switch import SearchMode
@@ -115,61 +117,47 @@ class TicketFormRequest(BaseModel):
     simulate_outage: Outage | None = None
 
 
-class _SessionRegistry:
-    """A process-local map of session id -> live :class:`Conversation`.
+SESSION_ENDED_HEADER = "X-Session-Ended"
+"""On a 404 for a session id: ``expired``, ``evicted`` or ``unknown`` (e.g. after a restart)."""
 
-    Guarded by a lock so concurrent requests (FastAPI serves sync handlers from a threadpool)
-    create and fetch sessions safely. Conversations themselves are driven one turn at a time
-    per session by well-behaved clients; the lock protects the registry, not a single
-    conversation's internal state.
-    """
-
-    def __init__(self, factory: ConversationFactory) -> None:
-        self._factory = factory
-        self._sessions: dict[str, Conversation] = {}
-        self._lock = threading.Lock()
-
-    def new(self) -> tuple[str, Conversation]:
-        """Create a fresh session and return its id and conversation."""
-        conversation = self._factory()
-        session_id = uuid.uuid4().hex
-        with self._lock:
-            self._sessions[session_id] = conversation
-        return session_id, conversation
-
-    def get(self, session_id: str) -> Conversation | None:
-        """Fetch an existing session's conversation, or None if the id is unknown."""
-        with self._lock:
-            return self._sessions.get(session_id)
-
-    def resolve(self, session_id: str | None) -> tuple[str, Conversation]:
-        """Return the conversation for ``session_id``, creating a new session if it is None.
-
-        Raises:
-            KeyError: if a non-None ``session_id`` is not a known session.
-        """
-        if session_id is None:
-            return self.new()
-        conversation = self.get(session_id)
-        if conversation is None:
-            raise KeyError(session_id)
-        return session_id, conversation
+_ENDED_DETAIL = {
+    None: "Unknown session_id.",
+    "expired": "Session expired: it was idle longer than the session time-to-live.",
+    "evicted": "Session closed: the session limit was reached and it was the least recent.",
+}
 
 
 def create_app(
-    factory: ConversationFactory, *, clear_cache: Callable[[], int] | None = None
+    factory: ConversationFactory,
+    *,
+    clear_cache: Callable[[], int] | None = None,
+    session_limits: SessionLimits | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
     """Build the FastAPI app, wiring new conversations through ``factory``.
 
     ``factory`` is called once per new session; injecting it keeps the app testable offline.
     ``clear_cache`` empties the shared answer cache and returns how many answers it held.
+    ``session_limits`` bounds the session registry (idle TTL and cap); ``clock`` drives its
+    expiry, injected so tests can move time.
     """
     app = FastAPI(
         title="SmartDesk AI",
         description="First-line IT/HR help desk agent — RAG answers, escalation, ticket status.",
         version="0.1.0",
     )
-    registry = _SessionRegistry(factory)
+    registry: SessionRegistry[Conversation] = SessionRegistry(factory, session_limits, clock=clock)
+
+    def resolve(session_id: str | None) -> tuple[str, Conversation]:
+        """The request's conversation; 404 says whether the session expired or was closed."""
+        try:
+            return registry.resolve(session_id)
+        except SessionEnded as exc:
+            raise HTTPException(
+                status_code=404,
+                detail=_ENDED_DETAIL[exc.reason],
+                headers={SESSION_ENDED_HEADER: exc.reason or "unknown"},
+            ) from None
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -181,6 +169,20 @@ def create_app(
         """Empty the shared answer cache, so every question is searched and answered afresh."""
         return {"cleared": clear_cache() if clear_cache is not None else 0}
 
+    @app.get("/sessions", response_model=SessionStats)
+    def sessions() -> SessionStats:
+        """The session limits in force and how many sessions are live, expired and evicted."""
+        return registry.stats()
+
+    @app.post("/sessions/limits", response_model=SessionStats)
+    def sessions_limits(limits: SessionLimits) -> SessionStats:
+        """Change the session limits while the server runs (the console's Resilience drills).
+
+        Applies at once to every session: any now idle past the TTL, or over the cap, ends.
+        A restart goes back to ``SESSION_TTL_SECONDS`` / ``SESSION_MAX_COUNT``.
+        """
+        return registry.configure(limits)
+
     @app.post("/chat", response_model=ChatResponse)
     def chat(request: ChatRequest) -> ChatResponse:
         """Advance a conversation by one turn.
@@ -189,10 +191,7 @@ def create_app(
         every following turn so the session's memory (identity, pending confirmation, …) is
         carried forward.
         """
-        try:
-            session_id, conversation = registry.resolve(request.session_id)
-        except KeyError:
-            raise HTTPException(status_code=404, detail="Unknown session_id.") from None
+        session_id, conversation = resolve(request.session_id)
         try:
             with simulated_outage(request.simulate_outage):
                 reply = _send(conversation, request)
@@ -208,10 +207,7 @@ def create_app(
         human-in-the-loop step as replying "yes"; nothing is created any other way.
         409 if no draft is waiting (already created, cancelled, or the chat moved on).
         """
-        try:
-            session_id, conversation = registry.resolve(request.session_id)
-        except KeyError:
-            raise HTTPException(status_code=404, detail="Unknown session_id.") from None
+        session_id, conversation = resolve(request.session_id)
         if request.action == "create" and request.fields is None:
             raise HTTPException(status_code=422, detail="Creating a ticket needs its fields.")
         edits = request.fields if request.action == "create" else None
@@ -225,10 +221,7 @@ def create_app(
     @app.post("/chat/ticket/view", response_model=ChatResponse)
     def chat_ticket_view(request: TicketViewRequest) -> ChatResponse:
         """Show one of the employee's own tickets with its live status and updates."""
-        try:
-            session_id, conversation = registry.resolve(request.session_id)
-        except KeyError:
-            raise HTTPException(status_code=404, detail="Unknown session_id.") from None
+        session_id, conversation = resolve(request.session_id)
         with simulated_outage(request.simulate_outage):
             reply = conversation.view_ticket(request.ticket_id)
         return ChatResponse.of(session_id, conversation, reply)
@@ -240,10 +233,7 @@ def create_app(
         Pressing *Post comment* is the explicit confirmation. Ownership is checked in code
         by the ticketing adapter; someone else's ticket gets the same reply as a missing one.
         """
-        try:
-            session_id, conversation = registry.resolve(request.session_id)
-        except KeyError:
-            raise HTTPException(status_code=404, detail="Unknown session_id.") from None
+        session_id, conversation = resolve(request.session_id)
         try:
             with simulated_outage(request.simulate_outage):
                 reply = conversation.comment_on_ticket(request.ticket_id, request.text)
@@ -260,10 +250,7 @@ def create_app(
         line with the same fields as ``/chat``. If the turn fails unexpectedly the last line
         is ``{"type": "error", "detail": …}``.
         """
-        try:
-            session_id, conversation = registry.resolve(request.session_id)
-        except KeyError:
-            raise HTTPException(status_code=404, detail="Unknown session_id.") from None
+        session_id, conversation = resolve(request.session_id)
 
         lines: queue.Queue[str | None] = queue.Queue()
 
@@ -337,5 +324,17 @@ class _ProductionFactory:
         return held
 
 
+def _session_limits() -> SessionLimits:
+    """The session limits from ``SESSION_TTL_SECONDS`` / ``SESSION_MAX_COUNT``.
+
+    Read at import with no secrets needed; an invalid value fails startup with a message
+    naming it.
+    """
+    loaded = get_session_settings()
+    return SessionLimits(
+        ttl_seconds=loaded.session_ttl_seconds, max_sessions=loaded.session_max_count
+    )
+
+
 _factory = _ProductionFactory()
-app = create_app(_factory, clear_cache=_factory.clear_cache)
+app = create_app(_factory, clear_cache=_factory.clear_cache, session_limits=_session_limits())
