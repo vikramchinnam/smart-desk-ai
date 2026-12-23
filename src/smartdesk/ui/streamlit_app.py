@@ -35,7 +35,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import httpx
 from pydantic import ValidationError
@@ -580,6 +580,110 @@ def flow_label(route: str | None) -> str:
     return _FLOWS.get(route, route.replace("_", " ").capitalize())
 
 
+StatusKind = Literal["answered", "nomatch", "error"]
+
+# Failed backend call -> the service the Employee is told is unavailable.
+_FAILED_SERVICE = {
+    ("assistant_model", "generate"): "Answer model",
+    ("assistant_model", "classify"): "Assistant model",
+    ("assistant_model", "draft"): "Ticket drafter",
+}
+_FAILED_COMPONENT = {
+    "assistant_model": "Assistant model",
+    "ticketing": "Jira",
+    "knowledge_base": "Knowledge base",
+    "cache": "Answer cache",
+}
+_STATUS_TEXT: dict[StatusKind, str] = {
+    "answered": "✓ Answered",
+    "nomatch": "✗ No match",
+    "error": "⚠ Unavailable",
+}
+
+
+@dataclass(frozen=True)
+class TurnStatus:
+    """How the last turn went, for the header pill and an error reply's label.
+
+    ``mode`` is the knowledge-base search mode the turn used ("Hybrid"), None when it didn't
+    search; ``problem`` names what failed on an error ("Answer model unavailable");
+    ``cached``: the reply came from the answer cache (answered or not, as first time).
+    """
+
+    kind: StatusKind
+    mode: str | None = None
+    problem: str | None = None
+    cached: bool = False
+
+    @property
+    def text(self) -> str:
+        return _STATUS_TEXT[self.kind]
+
+
+def failed_service(event: TraceEvent) -> str:
+    """The service a failed backend call belongs to, in the Employee's words."""
+    return _FAILED_SERVICE.get(
+        (event.component, event.action), _FAILED_COMPONENT.get(event.component, "A service")
+    )
+
+
+def turn_status(trace: list[TraceEvent], citations: list[Citation]) -> TurnStatus | None:
+    """The outcome of one turn: answered, no match, from the cache, or a service down.
+
+    None for turns that neither searched nor failed (small talk, a ticket list, …): the pill
+    then names only the flow. A failed call wins, since the reply is then the polite
+    "try again" whatever else ran.
+    """
+    mode = next(
+        (
+            m
+            for e in trace
+            if e.component in ("knowledge_base", "cache")
+            and (m := _detail_value(e.detail, "mode")) is not None
+        ),
+        None,
+    )
+    label = _SEARCH_MODES[mode][0] if mode in _SEARCH_MODES else None
+    failed = next((e for e in trace if not e.ok), None)
+    if failed is not None:
+        return TurnStatus("error", label, f"{failed_service(failed)} unavailable")
+    hit = next((e for e in trace if e.component == "cache" and e.action == "hit"), None)
+    if hit is not None:
+        answered = _detail_value(hit.detail, "answered") != "no"
+        return TurnStatus("answered" if answered else "nomatch", label, cached=True)
+    if not any(e.component == "knowledge_base" for e in trace):
+        return None
+    return TurnStatus("answered" if citations else "nomatch", label)
+
+
+def problem_label(exc: Exception) -> str:
+    """An error reply's label when the console couldn't finish a turn at all."""
+    if isinstance(exc, httpx.TransportError):  # includes timeouts
+        return "SmartDesk unreachable"
+    return "Couldn't finish"
+
+
+def problem_label_html(problem: str) -> str:
+    """The label on top of an error reply; the bubble around it is tinted by CSS."""
+    return f'<div class="sd-err-label">⚠ {html.escape(problem)}</div>'
+
+
+# Outcome -> the chip colour (shared with the "Try these" chips).
+_REPLY_CHIP = {"answered": "hit", "nomatch": "miss", "error": "miss"}
+_CACHED = "⚡ From cache"
+
+
+def reply_chips_html(status: TurnStatus) -> str:
+    """Chips under a reply: the search mode it used, then how it went."""
+    chips = []
+    if status.mode:
+        chips.append(f'<span class="sd-chip sd-chip-mode">{html.escape(status.mode)}</span>')
+    chips.append(f'<span class="sd-chip sd-chip-{_REPLY_CHIP[status.kind]}">{status.text}</span>')
+    if status.cached:
+        chips.append(f'<span class="sd-chip sd-chip-cache">{_CACHED}</span>')
+    return f'<div class="sd-chips sd-reply-chips">{"".join(chips)}</div>'
+
+
 def _detail_value(detail: str, key: str) -> str | None:
     """The value of ``key=value`` in an event detail, if present."""
     for part in detail.split():
@@ -807,17 +911,29 @@ def _time(moment: datetime) -> str:
 
 
 def header_html(
-    now: datetime, route: str | None, turn_at: datetime | None, email: str | None
+    now: datetime,
+    route: str | None,
+    turn_at: datetime | None,
+    email: str | None,
+    status: TurnStatus | None = None,
 ) -> str:
-    """The top bar: brand and date, the current flow, and the session's employee."""
-    pill = flow_label(route) if turn_at is None else f"{_time(turn_at)} · {flow_label(route)}"
+    """The top bar: brand and date, the last turn (time · flow · search mode · outcome),
+    and the session's employee. The pill is tinted by the outcome, red when a service
+    was down."""
+    parts = [flow_label(route)] if turn_at is None else [_time(turn_at), flow_label(route)]
+    if status is not None:
+        parts += [p for p in (status.mode, status.text) if p]
+        if status.cached:
+            parts.append(_CACHED)
+    pill = " · ".join(parts)
+    kind = f" sd-pill-{status.kind}" if status is not None else ""
     who = html.escape(email) if email else "Guest"
     role = "Employee · IT/HR help desk" if email else "Share your email to raise or check tickets"
     return (
         '<div class="sd-header">'
         f'<div><span class="sd-brand">NovaTech · SmartDesk</span>'
         f'<span class="sd-date">{now:%a, %b} {now.day} · {_time(now)}</span></div>'
-        f'<div class="sd-pill">{html.escape(pill)}</div>'
+        f'<div class="sd-pill{kind}">{html.escape(pill)}</div>'
         f'<div class="sd-user"><div class="sd-avatar">{html.escape(initials(email))}</div>'
         f'<div><div class="sd-name">{who}</div><div class="sd-role">{role}</div></div></div>'
         "</div>"
@@ -986,7 +1102,14 @@ header[data-testid="stHeader"] { background: transparent; }
 .sd-brand { font-weight: 700; font-size: 1.15rem; color: #1d1d1b; margin-right: 12px; }
 .sd-date { color: #8a8780; }
 .sd-pill { background: #ecebe6; color: #1d1d1b; border-radius: 999px; padding: 4px 16px;
-  font-weight: 500; }
+  font-weight: 500; border: 1px solid transparent; }
+.sd-pill-answered { background: #eaf6ef; color: #1e6b45; border-color: #bfe3cd; }
+.sd-pill-nomatch { background: #fff5e0; color: #8a5a00; border-color: #f0d79a; }
+.sd-pill-error { background: #fdecea; color: #b42318; border-color: #f5c2bd; }
+/* an error reply: a tinted bubble with a label on top */
+.sd-err-label { color: #b42318; font-weight: 600; font-size: .85rem; margin-bottom: 2px; }
+.st-key-chat_panel [data-testid="stChatMessageContent"]:has(.sd-err-label) {
+  background: #fdecea; border: 1px solid #f5c2bd; }
 .sd-user { display: flex; align-items: center; gap: 12px; }
 .sd-avatar { width: 36px; height: 36px; border-radius: 50%; background: #1f8a63; color: #fff;
   display: flex; align-items: center; justify-content: center; font-weight: 600; }
@@ -1150,6 +1273,9 @@ header[data-testid="stHeader"] { background: transparent; }
 .sd-chip-other { color: #8a5a00; background: #fff5e0; border-color: #f0d79a; }
 .sd-chip-miss { color: #b42318; background: #fdecea; border-color: #f5c2bd; }
 .sd-chip-sent { border-width: 2px; font-weight: 600; }
+.sd-chip-cache { color: #2a4a8a; background: #eef2fb; border-color: #c9d6f0; }
+.sd-chip-mode { color: #4a4843; background: #f7f6f2; border-color: #d9d6cf; }
+.sd-reply-chips { margin: 6px 0 2px; }
 [data-testid="stAppDeployButton"] { display: none; }
 .st-key-chat_panel [data-testid="stChatMessage"] { background: transparent; padding: 4px 0;
   display: flex; justify-content: flex-start; }
@@ -1256,6 +1382,7 @@ def run() -> None:
     state.setdefault("email", None)
     state.setdefault("route", None)
     state.setdefault("turn_at", None)
+    state.setdefault("status", None)  # TurnStatus of the last turn, for the header pill
     state.setdefault("steps", [])
     state.setdefault("audit", [])  # list[AuditTurn]
 
@@ -1373,7 +1500,9 @@ def run() -> None:
         audit_slot = st.empty()
 
     def render(*, animate_from: int | None = None, pending: bool = False) -> None:
-        header_slot.html(header_html(datetime.now(), state.route, state.turn_at, state.email))
+        header_slot.html(
+            header_html(datetime.now(), state.route, state.turn_at, state.email, state.status)
+        )
         trace_slot.html(trace_html(state.steps, animate_from=animate_from, pending=pending))
         audit_slot.html(audit_html(state.audit, animate=animate_from is not None))
 
@@ -1487,6 +1616,16 @@ def run() -> None:
         st.html(widget_snapshot_html(widget))
         return None
 
+    def show_text(text: str, status: TurnStatus | None) -> None:
+        """A chat line, with chips for the search mode and outcome under a reply that has
+        them; an error reply also gets a label on top and, by CSS, a tinted bubble."""
+        if status is not None and status.problem:
+            st.html(problem_label_html(status.problem))
+            text = text.removeprefix("⚠️ ")
+        st.markdown(as_markdown(text))
+        if status is not None:
+            st.html(reply_chips_html(status))
+
     active = active_widget_index(state.messages)
     action: tuple[str, object] | None = None
     with left:
@@ -1494,7 +1633,7 @@ def run() -> None:
         chat.html('<div class="sd-label">SmartDesk chat</div>')
         for i, turn in enumerate(state.messages):
             with chat.chat_message(turn["role"]):
-                st.markdown(as_markdown(turn["text"]))
+                show_text(turn["text"], turn.get("status"))
                 if turn["citations"]:
                     with st.expander("Sources"):
                         st.markdown(citations_markdown(turn["citations"]))
@@ -1535,16 +1674,24 @@ def run() -> None:
             )
             if stale and active is not None:
                 state.messages[active]["widget"] = None
-            state.messages.append({"role": "assistant", "text": text, "citations": []})
+            failed = None if stale else TurnStatus("error", problem=problem_label(exc))
+            state.messages.append(
+                {"role": "assistant", "text": text, "citations": [], "status": failed}
+            )
+            state.status = failed
             state.steps = [first, TraceStep("Reply", "Didn't finish: see the chat", ok=False)]
         else:
             parsed = [parse_event(e) for e in cast("list[object]", data.get("trace", []))]
             trace = [e for e in parsed if e is not None]
+            status = turn_status(trace, [])
             line = apply(data)
             if line is not None:
                 state.messages.append({"role": "assistant", "text": line, "citations": []})
+            if status is not None and state.messages[-1]["role"] == "assistant":
+                state.messages[-1]["status"] = status  # e.g. the polite "try again" line
             state.route = cast("str | None", data.get("route"))
             state.turn_at = datetime.now()
+            state.status = status
             state.steps = [first, *trace_steps(trace, [])]
             if trace:
                 state.audit = [*state.audit, AuditTurn(sent_at, said or first.detail, trace)]
@@ -1692,8 +1839,14 @@ def run() -> None:
             except (httpx.HTTPError, StreamError) as exc:
                 _log.warning("SmartDesk turn failed: %r", exc)  # details for the operator
                 error = friendly_error(exc)
-                working.markdown(error)
-                state.messages.append({"role": "assistant", "text": error, "citations": []})
+                failed = TurnStatus("error", problem=problem_label(exc))
+                with working.container():
+                    show_text(error, failed)
+                state.messages.append(
+                    {"role": "assistant", "text": error, "citations": [], "status": failed}
+                )
+                state.status = failed
+                state.turn_at = datetime.now()
                 state.steps = [
                     first,
                     *trace_steps(live, [], final=False),
@@ -1715,13 +1868,22 @@ def run() -> None:
                     reply = f"{reply}\n\n{note}"
                 if restarted:
                     reply = f"{reply}\n\n{_SESSION_RESTARTED}"
-                working.markdown(as_markdown(reply))
+                status = turn_status(trace, citations)
+                with working.container():
+                    show_text(reply, status)
                 if citations:
                     with st.expander("Sources"):
                         st.markdown(citations_markdown(citations))
                 state.messages.append(
-                    {"role": "assistant", "text": reply, "citations": citations, "widget": widget}
+                    {
+                        "role": "assistant",
+                        "text": reply,
+                        "citations": citations,
+                        "widget": widget,
+                        "status": status,
+                    }
                 )
+                state.status = status
                 state.email = cast("str | None", data.get("email"))
                 state.route = cast("str | None", data.get("route"))
                 state.turn_at = datetime.now()

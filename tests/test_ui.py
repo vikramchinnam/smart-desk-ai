@@ -1039,3 +1039,160 @@ def test_clear_answer_cache_reports_how_many_were_cleared(monkeypatch) -> None:
         ("Resilience drills", "Clear answer cache pressed"),
         ("Answer cache", "Cleared 3 saved answers: every question is searched and answered afresh"),
     ]
+
+
+def test_turn_status_tells_answered_no_match_cache_and_unavailable_apart() -> None:
+    kb = _event("knowledge_base", "search", "hits=5 top=0.70 mode=hybrid")
+    cite = [Citation(doc_id="hr-reimbursement-policy", title="Expenses")]
+
+    answered = streamlit_app.turn_status([kb], cite)
+    nomatch = streamlit_app.turn_status([kb], [])
+    cached = streamlit_app.turn_status([_event("cache", "hit", "mode=dense stored=08:01")], cite)
+    down = streamlit_app.turn_status(
+        [kb, _event("assistant_model", "generate", "unavailable", ok=False)], []
+    )
+
+    assert (answered.kind, answered.mode, answered.text) == ("answered", "Hybrid", "✓ Answered")
+    assert (nomatch.kind, nomatch.text) == ("nomatch", "✗ No match")
+    assert (cached.kind, cached.mode, cached.cached) == ("answered", "Dense", True)
+    assert (down.kind, down.mode, down.problem) == ("error", "Hybrid", "Answer model unavailable")
+
+
+def test_turn_status_names_a_failed_jira_call_and_skips_turns_that_neither_search_nor_fail() -> (
+    None
+):
+    jira = streamlit_app.turn_status([_event("ticketing", "list", "unavailable", ok=False)], [])
+
+    assert (jira.kind, jira.mode, jira.problem) == ("error", None, "Jira unavailable")
+    assert streamlit_app.turn_status([_event("router", "route", "smalltalk")], []) is None
+
+
+def test_header_pill_shows_flow_mode_and_outcome_and_turns_red_on_an_error() -> None:
+    at = datetime(2026, 12, 19, 8, 5)
+    ok = streamlit_app.TurnStatus("answered", "Hybrid")
+    down = streamlit_app.TurnStatus("error", "Hybrid", "Answer model unavailable")
+
+    good = streamlit_app.header_html(at, "answer", at, None, ok)
+    bad = streamlit_app.header_html(at, "answer", at, None, down)
+
+    assert (
+        'class="sd-pill sd-pill-answered">8:05 AM · Knowledge answer · Hybrid · ✓ Answered' in good
+    )
+    assert (
+        'class="sd-pill sd-pill-error">8:05 AM · Knowledge answer · Hybrid · ⚠ Unavailable' in bad
+    )
+    assert 'class="sd-pill">Ready<' in streamlit_app.header_html(at, None, None, None)
+
+
+def test_an_error_reply_gets_a_label_and_the_header_pill_says_unavailable(monkeypatch) -> None:
+    failed = {
+        **_ROUTE_EVENT,
+        "component": "assistant_model",
+        "action": "generate",
+        "detail": "unavailable",
+        "ok": False,
+    }
+    searched = {
+        **_ROUTE_EVENT,
+        "component": "knowledge_base",
+        "action": "search",
+        "detail": "hits=5 top=0.47 mode=hybrid",
+    }
+    final = {
+        "session_id": "sess-1",
+        "route": "answer",
+        "reply": "I'm having trouble reaching the assistant service right now.",
+        "trace": [searched, failed],
+    }
+    _patch_stream(monkeypatch, lambda _p: _ndjson(final, []))
+    at = AppTest.from_file(_APP, default_timeout=15)
+    at.run()
+    at.chat_input[0].set_value("How do I request a new laptop?").run()
+
+    bodies = [h.proto.body for h in at.get("html")]
+    assert not at.exception
+    assert any('class="sd-err-label">⚠ Answer model unavailable' in b for b in bodies)
+    assert any("Knowledge answer · Hybrid · ⚠ Unavailable" in b for b in bodies)
+    assert any(
+        '<span class="sd-chip sd-chip-mode">Hybrid</span>'
+        '<span class="sd-chip sd-chip-miss">⚠ Unavailable</span>' in b
+        for b in bodies
+    )
+
+
+def test_problem_label_for_a_turn_the_console_could_not_finish() -> None:
+    request = httpx.Request("POST", "http://x")
+    assert streamlit_app.problem_label(httpx.ConnectError("down")) == "SmartDesk unreachable"
+    assert streamlit_app.problem_label(httpx.ReadTimeout("slow")) == "SmartDesk unreachable"
+    assert (
+        streamlit_app.problem_label(
+            httpx.HTTPStatusError("x", request=request, response=httpx.Response(500))
+        )
+        == "Couldn't finish"
+    )
+
+
+def test_reply_chips_show_the_search_mode_and_the_outcome() -> None:
+    answered = streamlit_app.reply_chips_html(streamlit_app.TurnStatus("answered", "BM25"))
+    nomatch = streamlit_app.reply_chips_html(streamlit_app.TurnStatus("nomatch", "BM25"))
+    cached = streamlit_app.reply_chips_html(
+        streamlit_app.TurnStatus("nomatch", "Hybrid", cached=True)
+    )
+    unreachable = streamlit_app.reply_chips_html(
+        streamlit_app.TurnStatus("error", problem="SmartDesk unreachable")
+    )
+
+    assert 'sd-chip-mode">BM25<' in answered and 'sd-chip-hit">✓ Answered<' in answered
+    assert 'sd-chip-miss">✗ No match<' in nomatch
+    assert 'sd-chip-miss">✗ No match<' in cached and 'sd-chip-cache">⚡ From cache<' in cached
+    assert "sd-chip-mode" not in unreachable  # no search ran
+    assert 'sd-chip-miss">⚠ Unavailable<' in unreachable
+
+
+def test_each_reply_keeps_its_own_chips_after_later_turns(monkeypatch) -> None:
+    def respond(payload: dict[str, object]) -> list[str]:
+        searched = {
+            **_ROUTE_EVENT,
+            "component": "knowledge_base",
+            "action": "search",
+            "detail": f"hits=5 top=0.5 mode={payload['search_mode']}",
+        }
+        final = {
+            "session_id": "sess-1",
+            "route": "answer",
+            "reply": "Answer.",
+            "citations": [{"doc_id": "it-mfa-setup", "title": "MFA"}]
+            if payload["search_mode"] == "dense"
+            else [],
+            "trace": [searched],
+        }
+        return _ndjson(final, [])
+
+    _patch_stream(monkeypatch, respond)
+    at = AppTest.from_file(_APP, default_timeout=15)
+    at.session_state["search_mode"] = "bm25"
+    at.run()
+    at.chat_input[0].set_value("what if I disagree with my score?").run()
+    at.session_state["search_mode"] = "dense"
+    at.run()
+    at.chat_input[0].set_value("what if I disagree with my score?").run()
+
+    chips = [
+        h.proto.body
+        for h in at.get("html")
+        if h.proto.body.startswith('<div class="sd-chips sd-reply-chips">')
+    ]
+    assert not at.exception
+    assert len(chips) == 2
+    assert "BM25" in chips[0] and "✗ No match" in chips[0]
+    assert "Dense" in chips[1] and "✓ Answered" in chips[1]
+
+
+def test_a_cached_refusal_still_says_no_match() -> None:
+    hit = _event("cache", "hit", "stored=00:55:30 mode=bm25 answered=no")
+
+    status = streamlit_app.turn_status([hit], [])
+
+    assert (status.kind, status.mode, status.cached) == ("nomatch", "BM25", True)
+    pill = streamlit_app.header_html(datetime(2026, 12, 19, 8, 5), "answer", None, None, status)
+    assert "Knowledge answer · BM25 · ✗ No match · ⚡ From cache" in pill

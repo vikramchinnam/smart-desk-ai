@@ -17,7 +17,9 @@ turn (each step as it finished) and the **Audit log** of every backend call this
 
 "How do I submit a reimbursement?" is classified as a knowledge-base question, searched with
 the hybrid retriever (dense + BM25, fused by Reciprocal Rank Fusion), and answered only from the matching policy section, with
-a `[1]` citation and the source listed. The last trace step saves the answer for repeat
+a `[1]` citation and the source listed. Chips under the reply name the search mode and the
+outcome (`Hybrid` `✓ Answered`), and the header pill says the same for the last turn. The
+last trace step saves the answer for repeat
 questions. *Rubric: retrieval quality, LLM grounding.*
 
 ## Answer cache
@@ -133,5 +135,6 @@ answered afresh. *Rubric: robustness, graceful degradation.*
 
 With "Answer model only" on, "How do I request a new laptop?" is still classified, routed and
 searched, but the Answer model step fails red and the employee gets a polite "try again
-shortly" instead of an error. Questions already in the answer cache are still answered. Turn
+shortly" instead of an error, in a red-tinted bubble labelled "Answer model unavailable". The
+header pill turns red (`Hybrid · ⚠ Unavailable`). Questions already in the answer cache are still answered. Turn
 the drill off and send it again to recover.
