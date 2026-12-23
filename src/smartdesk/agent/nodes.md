@@ -16,7 +16,7 @@ orchestration, not new business logic.
   follow-up turn is interpreted against.
 - `AgentDeps` — the injected dependencies: `retriever`, `answerer`, `port`, `email_map`,
   `classifier`.
-- `AgentNodes(deps)` — the nodes bound to one dependency set: `ingest` (+ the `route`
+- `AgentNodes(deps)` — the nodes bound to one dependency set: `triage` (+ the `route`
   selector), `answer`, `escalate`, `confirm`, `status`, `select`, `decline_offer`,
   `reply`, `confirm_reply`, `smalltalk`, `out_of_scope`.
 
@@ -27,7 +27,7 @@ The capabilities are reused, not reimplemented:
 [`lookup_tickets`/`render_status`](status.md). So the guarantees proven for those seams
 hold unchanged inside the conversation:
 
-- **Session identity (§7.4).** `ingest` captures any email in a message into `state.email`
+- **Session identity (§7.4).** `triage` captures any email in a message into `state.email`
   once, and the escalate/status flows reuse it — the employee is never asked twice.
 - **Human-in-the-loop (§7.2).** `escalate` only *drafts* and sets a `Confirmation` pending
   state; `confirm` creates the ticket solely on an explicit "yes" in a following turn. The
@@ -39,7 +39,7 @@ hold unchanged inside the conversation:
 - **No hallucination (§10).** `smalltalk`/`out_of_scope` return fixed strings, never model
   output.
 
-`pending` is the whole multi-turn mechanism: `ingest` inspects it *before* classifying, so
+`pending` is the whole multi-turn mechanism: `triage` inspects it *before* classifying, so
 a bare "yes", a ticket number, or an email reply is read in the context SmartDesk last set
 rather than being (mis)classified as a fresh intent. A node keeps a pending state across a
 turn simply by not writing `pending` in its return value.

@@ -251,8 +251,8 @@ class AgentNodes:
 
     # -- entry: capture identity, then decide where the turn goes ---------------------------
 
-    def ingest(self, state: ConversationState) -> ConversationState:
-        """Capture any email in the message and choose the next node.
+    def triage(self, state: ConversationState) -> ConversationState:
+        """Triage the turn: capture any email in the message and choose the next node.
 
         A pending state (an unfinished confirmation, selection, or email request) always
         wins over classification, so a follow-up turn is read in the context SmartDesk set.
@@ -292,7 +292,7 @@ class AgentNodes:
 
     @staticmethod
     def route(state: ConversationState) -> str:
-        """The conditional-edge selector: the node name chosen by :meth:`ingest`."""
+        """The conditional-edge selector: the node name chosen by :meth:`triage`."""
         return state["next_node"]
 
     # -- the three capabilities -------------------------------------------------------------

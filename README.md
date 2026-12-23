@@ -32,7 +32,7 @@ flowchart TB
     CONV --> TRACE["TraceRecorder<br/>route + every backend call"]
     TRACE -.->|"each event as it is recorded"| API
 
-    CONV --> GRAPH{{"LangGraph<br/>ingest → route"}}
+    CONV --> GRAPH{{"LangGraph<br/>triage → route"}}
     GRAPH -->|smalltalk / out_of_scope| CANNED["canned reply<br/>(never the model)"]
     GRAPH -->|answer| ANS["answer_question<br/>two-gate grounding"]
     GRAPH -->|escalate / confirm| ESC["escalate<br/>human-in-the-loop"]
@@ -236,7 +236,7 @@ uv run smartdesk chat
 # you> what's the status of my tickets?    -> lists your own, scoped to that email
 ```
 
-A single `ingest` node captures the Employee's email once and a conditional edge routes each
+A single `triage` node captures the Employee's email once and a conditional edge routes each
 turn to one flow (answer / escalate / status) — or to a graceful canned reply for greetings
 and out-of-scope messages, which never retrieve or fabricate. Context is carried across
 turns: the human-in-the-loop confirmation and multi-ticket selection each span two turns,
