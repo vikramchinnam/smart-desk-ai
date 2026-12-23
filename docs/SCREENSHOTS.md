@@ -1,8 +1,8 @@
 # SmartDesk AI — annotated screenshots
 
 Screenshots of the three required flows (knowledge-base answer, ticket creation, ticket
-status) plus the answer cache, out-of-scope handling, the "Try these" demo prompts and
-hybrid search, taken from the Streamlit console
+status) plus the answer cache, out-of-scope handling, the "Try these" demo prompts,
+hybrid search and the Resilience drills menu (outage drills, cache clear), taken from the Streamlit console
 running against the live backend: OpenAI for classification, embeddings and answers, and
 **Jira Cloud** for tickets. Numbered callouts in each image match the notes in its caption
 bar. The employee emails are fictional demo addresses.
@@ -16,7 +16,7 @@ turn (each step as it finished) and the **Audit log** of every backend call this
 ![Grounded answer with citations, live trace and audit log](screenshots/01-rag-answer.png)
 
 "How do I submit a reimbursement?" is classified as a knowledge-base question, searched with
-the hybrid retriever (dense + BM25), and answered only from the matching policy section, with
+the hybrid retriever (dense + BM25, fused by Reciprocal Rank Fusion), and answered only from the matching policy section, with
 a `[1]` citation and the source listed. The last trace step saves the answer for repeat
 questions. *Rubric: retrieval quality, LLM grounding.*
 
@@ -98,7 +98,11 @@ ambiguous query handling.*
 The toolbar's **Try these** panel groups ready-made prompts by what they show (meaning beats
 keywords, exact words help, hybrid has a cost, every mode agrees, safely refused, answer
 cache, tickets). Clicking one switches to the search mode it needs and sends it, and a note
-says what to expect. Every claim in the panel is re-checked live by
+says what to expect. Chips under each prompt show what every search mode does with it: green
+when it answers, amber when it answers from a different document, red **no match** when
+nothing clears the 0.40 cut-off. The mode the prompt is sent with is outlined, so a deliberate
+miss (BM25 on "what happens if I don't agree with my score?") is visible before you click.
+Every claim in the panel is re-checked live by
 `uv run smartdesk eval demo-prompts`.
 
 ## Hybrid search, with a Compare mode
@@ -107,8 +111,27 @@ says what to expect. Every claim in the panel is re-checked live by
 
 The console can switch the knowledge-base search per turn (Dense, BM25, Hybrid, Compare).
 In Compare mode the trace adds a side-by-side table: each rank with the document dense search
-alone put there, the document the hybrid put there, and how far BM25 moved it (▲ up, ▼ down,
+alone put there, the document the hybrid put there (RRF score = 1/(60+dense rank) +
+1/(60+BM25 rank)), and how far BM25 moved it (▲ up, ▼ down,
 ★ new to the list; documents the hybrid dropped are struck through). For "What do I need to
 do on my first day at NovaTech?", dense ranks the welcome handbook first and the hybrid lifts
 the day-one checklist two places to the top. This turn was sent from the "Try these" panel, which switched
 the selector to Compare. *Bonus: hybrid search with demonstrable improvement.*
+
+## Resilience drills — simulate an outage, clear the cache
+
+![The Resilience drills menu with an outage drill selected](screenshots/14-resilience-drills.png)
+
+The toolbar's **Resilience drills** menu has **Simulate an outage**, which makes one service
+fail for your own turns only: the assistant model, the answer model only, the ticket drafter,
+or Jira. A red badge shows while a drill is on. The failure is injected where SmartDesk calls
+OpenAI or Jira, so the real retry and polite-reply handling runs. Below it, **Clear answer
+cache** empties the cache shared by every session so the next question is searched and
+answered afresh. *Rubric: robustness, graceful degradation.*
+
+![A question during a simulated answer-model outage](screenshots/15-outage-degraded.png)
+
+With "Answer model only" on, "How do I request a new laptop?" is still classified, routed and
+searched, but the Answer model step fails red and the employee gets a polite "try again
+shortly" instead of an error. Questions already in the answer cache are still answered. Turn
+the drill off and send it again to recover.

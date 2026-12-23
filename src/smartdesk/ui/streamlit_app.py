@@ -42,7 +42,13 @@ from pydantic import ValidationError
 
 from smartdesk.agent.trace import TraceEvent
 from smartdesk.models import Category, Citation, Priority, Ticket, TicketDraft
-from smartdesk.ui.demo_prompts import DemoGroup, DemoPrompt, DemoPromptsError, load_demo_prompts
+from smartdesk.ui.demo_prompts import (
+    CheckedMode,
+    DemoGroup,
+    DemoPrompt,
+    DemoPromptsError,
+    load_demo_prompts,
+)
 
 _DEFAULT_API_URL = "http://localhost:8000"
 _GREETING = (
@@ -1137,6 +1143,13 @@ header[data-testid="stHeader"] { background: transparent; }
 .st-key-demo_panel [data-testid="stButton"] button * { justify-content: flex-start;
   text-align: left; }
 .st-key-demo_panel [data-testid="stCaptionContainer"] { margin-top: -6px; }
+.sd-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 6px; }
+.sd-chip { font-size: .75rem; padding: 1px 9px; border-radius: 999px; border: 1px solid;
+  white-space: nowrap; }
+.sd-chip-hit { color: #1e6b45; background: #eaf6ef; border-color: #bfe3cd; }
+.sd-chip-other { color: #8a5a00; background: #fff5e0; border-color: #f0d79a; }
+.sd-chip-miss { color: #b42318; background: #fdecea; border-color: #f5c2bd; }
+.sd-chip-sent { border-width: 2px; font-weight: 600; }
 [data-testid="stAppDeployButton"] { display: none; }
 .st-key-chat_panel [data-testid="stChatMessage"] { background: transparent; padding: 4px 0;
   display: flex; justify-content: flex-start; }
@@ -1170,6 +1183,44 @@ def demo_caption(prompt: DemoPrompt) -> str:
     """The line under a demo prompt in the panel: the mode it switches to, then what to expect."""
     mode = f"Switches to {_SEARCH_MODES[prompt.mode][0]}" if prompt.mode else "Any mode"
     return f"**{mode}** · {prompt.note}"
+
+
+_CHIP_MODES: tuple[tuple[CheckedMode, str], ...] = (
+    ("dense", "Dense"),
+    ("bm25", "BM25"),
+    ("hybrid", "Hybrid"),
+)
+
+
+def demo_chips_html(prompt: DemoPrompt) -> str:
+    """Chips under a demo prompt: what each search mode does with it, from its checked
+    ``expect``, so a deliberate miss is visible before it is sent.
+
+    Green "answers" when a passage clears the cut-off, amber "other doc" when it answers but
+    from a different document than the other modes, red "no match" when nothing clears the
+    cut-off. The mode the prompt is sent with is outlined (Compare sends hybrid and shows
+    dense beside it). Empty when nothing is recorded, e.g. ticket prompts.
+    """
+    if not prompt.expect:
+        return ""
+    docs = [e.doc for e in prompt.expect.values() if e.answered and e.doc]
+    usual = max(set(docs), key=docs.count) if docs else None
+    sent: set[str | None] = {"dense", "hybrid"} if prompt.mode == "compare" else {prompt.mode}
+    chips = []
+    for mode, label in _CHIP_MODES:
+        exp = prompt.expect.get(mode)
+        if exp is None:
+            continue
+        if not exp.answered:
+            kind, text = "miss", "✗ no match"
+        elif usual and exp.doc and exp.doc != usual:
+            kind, text = "other", "≈ other doc"
+        else:
+            kind, text = "hit", "✓ answers"
+        title = f"{label}: {exp.doc}" if exp.answered and exp.doc else label
+        cls = f"sd-chip sd-chip-{kind}" + (" sd-chip-sent" if mode in sent else "")
+        chips.append(f'<span class="{cls}" title="{html.escape(title)}">{label} {text}</span>')
+    return f'<div class="sd-chips">{"".join(chips)}</div>'
 
 
 def demo_toast(prompt: DemoPrompt) -> str:
@@ -1209,8 +1260,8 @@ def run() -> None:
     state.setdefault("audit", [])  # list[AuditTurn]
 
     def clear_answer_cache() -> None:
-        """Demo tools: empty the shared answer cache, and say so in the trace."""
-        pressed = TraceStep("Demo tools", "Clear answer cache pressed")
+        """Resilience drills: empty the shared answer cache, and say so in the trace."""
+        pressed = TraceStep("Resilience drills", "Clear answer cache pressed")
         try:
             cleared = post_clear_cache(api_url())
         except httpx.HTTPError as exc:
@@ -1262,21 +1313,12 @@ def run() -> None:
                             width="stretch",
                         )
                         st.caption(demo_caption(demo))
+                        if chips := demo_chips_html(demo):
+                            st.html(chips)
         with (
-            st.popover("Demo tools", icon=":material/science:", disabled=busy),
+            st.popover("Resilience drills", icon=":material/science:", disabled=busy),
             st.container(key="tools_panel", gap="small"),
         ):
-            st.markdown("**Answer cache**")
-            st.caption(
-                "Repeat questions are answered from a cache shared by every session. Clear it "
-                "to show a fresh search and answer."
-            )
-            st.button(
-                "Clear answer cache",
-                icon=":material/delete_sweep:",
-                key="clear_cache",
-                on_click=clear_answer_cache,
-            )
             st.markdown("**Simulate an outage**")
             st.caption(
                 "Makes one service fail for your own turns only, to show graceful "
@@ -1289,6 +1331,17 @@ def run() -> None:
                 captions=[note for _, note in OUTAGES.values()],
                 key="outage",
                 label_visibility="collapsed",
+            )
+            st.markdown("**Answer cache**")
+            st.caption(
+                "Repeat questions are answered from a cache shared by every session. Clear it "
+                "to show a fresh search and answer."
+            )
+            st.button(
+                "Clear answer cache",
+                icon=":material/delete_sweep:",
+                key="clear_cache",
+                on_click=clear_answer_cache,
             )
         st.html('<span class="sd-toolbar-label">Knowledge-base search</span>', width="content")
         chosen = st.segmented_control(

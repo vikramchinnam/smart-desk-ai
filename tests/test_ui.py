@@ -604,6 +604,55 @@ def test_demo_caption_and_toast_name_the_mode_and_what_to_expect() -> None:
     assert streamlit_app.demo_toast(anywhere) == "Sent. Fixed reply."
 
 
+def test_demo_chips_show_which_modes_answer_and_which_find_no_match() -> None:
+    prompt = DemoPrompt.model_validate(
+        {
+            "text": "what if I disagree with my score?",
+            "mode": "bm25",
+            "intent": "answer",
+            "note": "BM25 misses.",
+            "expect": {
+                "dense": {"answered": True, "doc": "hr-performance-review"},
+                "bm25": {"answered": False},
+            },
+        }
+    )
+
+    chips = streamlit_app.demo_chips_html(prompt)
+
+    assert "sd-chip sd-chip-hit" in chips and "Dense ✓ answers" in chips
+    assert 'class="sd-chip sd-chip-miss sd-chip-sent"' in chips  # sent with BM25, which misses
+    assert "BM25 ✗ no match" in chips
+    assert "Hybrid" not in chips  # nothing recorded for hybrid
+
+
+def test_demo_chips_flag_a_mode_that_answers_from_another_document() -> None:
+    prompt = DemoPrompt.model_validate(
+        {
+            "text": "lost my authenticator",
+            "mode": "compare",
+            "intent": "answer",
+            "note": "BM25 picks the FAQ.",
+            "expect": {
+                "dense": {"answered": True, "doc": "it-mfa-setup"},
+                "bm25": {"answered": True, "doc": "it-support-faq"},
+                "hybrid": {"answered": True, "doc": "it-mfa-setup"},
+            },
+        }
+    )
+
+    chips = streamlit_app.demo_chips_html(prompt)
+
+    assert "BM25 ≈ other doc" in chips and 'title="BM25: it-support-faq"' in chips
+    assert chips.count("sd-chip-sent") == 2  # Compare sends hybrid and shows dense beside it
+
+
+def test_demo_chips_are_empty_without_recorded_expectations() -> None:
+    prompt = DemoPrompt(text="My monitor flickers", intent=Intent.ESCALATE, note="Ticket.")
+
+    assert streamlit_app.demo_chips_html(prompt) == ""
+
+
 def test_clicking_a_demo_prompt_switches_the_search_mode_and_sends_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -987,6 +1036,6 @@ def test_clear_answer_cache_reports_how_many_were_cleared(monkeypatch) -> None:
     assert not at.exception
     assert calls == [("http://localhost:8000/cache/clear", None)]
     assert [(s.name, s.detail) for s in at.session_state.steps] == [
-        ("Demo tools", "Clear answer cache pressed"),
+        ("Resilience drills", "Clear answer cache pressed"),
         ("Answer cache", "Cleared 3 saved answers: every question is searched and answered afresh"),
     ]

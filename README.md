@@ -294,7 +294,7 @@ business logic, only a session registry and HTTP schemas:
 - `POST /chat/ticket/comment` — `{"session_id", "ticket_id", "text"}`: add the employee's
   comment to one of their own tickets, then return it again (the card's Post comment).
 - `POST /cache/clear` — empty the shared answer cache; returns `{"cleared": n}` (the
-  console's **Demo tools → Clear answer cache**).
+  console's **Resilience drills → Clear answer cache**).
 - `POST /chat/stream` — the same request, but the turn streams as newline-delimited JSON: one
   `{"type": "event", "event": …}` line per trace step the moment it happens, then a final
   `{"type": "reply", …}` line with the `/chat` fields. The Streamlit UI uses this to fill in
@@ -351,7 +351,7 @@ External calls fail, so SmartDesk is built to degrade rather than crash (spec §
   or offline trial. It's process-local, so drive it through one long-lived process
   (`smartdesk chat` or `smartdesk serve`); tickets don't persist across separate CLI
   invocations. The default (`jira`) keeps the fail-fast config check for the Jira keys.
-- **Demo it on demand.** In the console, **Demo tools → Simulate an outage** makes one
+- **Demo it on demand.** In the console, **Resilience drills → Simulate an outage** makes one
   service fail for your own turns only (other sessions are unaffected). A red "Simulated
   outage" badge shows while it's on. The failure is injected in the resilience wrappers, so
   what you see is the real handling:
@@ -388,8 +388,9 @@ default `jira`) selects the ticketing adapter; the `JIRA_*` keys are required on
 `jira` backend. `RETRIEVER` (`hybrid` | `dense`, default `hybrid`) sets the search mode a new
 session starts in; the console's selector (or `/chat`'s `search_mode`) switches it per turn,
 including to BM25-only and Compare. `ANSWER_CACHE_TTL_SECONDS` (default 3600, 0 turns it
-off) and `ANSWER_CACHE_MAX_ENTRIES` (default 256) control the answer cache. In hybrid mode the live trace shows a "BM25 keyword
-match" step saying what BM25 moved up or down versus dense alone. BM25-only ranks by keywords
+off) and `ANSWER_CACHE_MAX_ENTRIES` (default 256) control the answer cache. In hybrid mode the live trace shows a "BM25 + RRF
+fusion" step saying what BM25 moved up or down versus dense alone (the two rankings are fused by
+Reciprocal Rank Fusion, `1/(60+rank)` summed). BM25-only ranks by keywords
 but still scores each passage by its dense similarity, because BM25 scores aren't on the 0–1
 scale the answer/refuse cut-off reads (see
 [`switch.py`](src/smartdesk/retrieval/switch.py)).
