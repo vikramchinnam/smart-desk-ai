@@ -48,7 +48,7 @@ A drilled call raises the same `ServiceError` an exhausted retry would, chained 
 `SimulatedOutageError` for the logs, without calling the backend. Everything above the
 wrappers therefore runs its **real** degradation handling. The setting lives in a
 `ContextVar`, so it covers one request's turn and no other session. The API takes it as the
-`simulate_outage` request field, and the console sets it from **Demo tools → Simulate an
+`simulate_outage` request field, and the console sets it from **Resilience drills → Simulate an
 outage**.
 
 ## How to use
