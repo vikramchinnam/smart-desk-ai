@@ -16,6 +16,9 @@ polite "try again shortly" rather than a stack trace in the chat or on the CLI.
 - `retry(operation, *, is_transient, attempts=3, base_delay=0.5, sleep=time.sleep)` —
   re-run `operation`, retrying only while `is_transient` returns True; `sleep` is injected
   so tests don't wait.
+- `openai_client(api_key, *, timeout=15.0)`: the OpenAI client every adapter uses. Each
+  request gets `timeout` seconds (5 s to connect), and the SDK's own retries are off
+  (`max_retries=0`).
 - `call_openai(operation)` / `call_jira(operation)` — the call-site wrappers the adapters
   use: they own the retry policy and the user-facing wording, converting the backend's own
   error types to a `ServiceError` and letting anything else propagate.
@@ -24,6 +27,13 @@ polite "try again shortly" rather than a stack trace in the chat or on the CLI.
 
 - **One policy, one place.** Every OpenAI/Jira call degrades identically regardless of the
   flow that triggered it, because the wrappers — not each adapter — own retry + wording.
+- **One retry layer, bounded in time.** The SDK's defaults would quietly undo the policy
+  here: a 600 s timeout lets one hung request block a turn for ten minutes, and its two
+  built-in retries run *underneath* `retry`'s three attempts, so one failing call was sent
+  nine times. `openai_client` sets a 15 s timeout (`OPENAI_TIMEOUT_SECONDS`) and
+  `max_retries=0`, so a call is sent at most three times and a hung one gives up in about
+  46 s (3 × 15 s plus 1.5 s backoff), inside the console's 60 s wait for the next streamed
+  line.
 - **Bugs aren't masked as outages.** `call_openai` converts only `openai.APIError` (and its
   connection/timeout subclasses); `call_jira` converts only `urllib` network errors,
   timeouts, and malformed-response `KeyError`/`ValueError`. Any other exception propagates.

@@ -86,3 +86,25 @@ def test_bm25_only_is_rejected_for_the_live_app(
     monkeypatch.setenv("RETRIEVER", "sparse")
     with pytest.raises(ConfigError, match="RETRIEVER"):
         get_settings(env_file=None)
+
+
+def test_openai_timeout_defaults_to_15_seconds_and_can_be_set(
+    monkeypatch: pytest.MonkeyPatch, required_env: dict[str, str]
+) -> None:
+    for key, value in required_env.items():
+        monkeypatch.setenv(key, value)
+    assert get_settings(env_file=None).openai_timeout_seconds == 15.0
+
+    monkeypatch.setenv("OPENAI_TIMEOUT_SECONDS", "30")
+    assert get_settings(env_file=None).openai_timeout_seconds == 30.0
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "601"])
+def test_an_unusable_openai_timeout_is_named(
+    monkeypatch: pytest.MonkeyPatch, required_env: dict[str, str], value: str
+) -> None:
+    for key, val in required_env.items():
+        monkeypatch.setenv(key, val)
+    monkeypatch.setenv("OPENAI_TIMEOUT_SECONDS", value)
+    with pytest.raises(ConfigError, match="OPENAI_TIMEOUT_SECONDS"):
+        get_settings(env_file=None)

@@ -23,9 +23,19 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
+
+if TYPE_CHECKING:
+    from openai import OpenAI
 
 T = TypeVar("T")
+
+OPENAI_TIMEOUT_SECONDS = 15.0
+"""Default per-request timeout for OpenAI calls (``OPENAI_TIMEOUT_SECONDS``). With
+:func:`retry`'s three attempts and backoff, a call that keeps hanging gives up in about 46 s,
+inside the console's 60 s wait for the next streamed line."""
+
+_OPENAI_CONNECT_TIMEOUT = 5.0
 
 # User-facing wording for an exhausted/terminal backend failure. Deliberately free of
 # internal detail (no URLs, no status codes); the technical cause is preserved on the
@@ -130,6 +140,31 @@ def openai_is_transient(exc: BaseException) -> bool:
         return True
     status = getattr(exc, "status_code", None)
     return isinstance(status, int) and status >= 500
+
+
+def openai_client(
+    api_key: str,
+    *,
+    timeout: float = OPENAI_TIMEOUT_SECONDS,
+    http_client: Any = None,
+) -> "OpenAI":
+    """An OpenAI client whose failures reach :func:`call_openai` promptly and only once.
+
+    The SDK's defaults would undo this module's policy: a 600 s timeout lets one hung request
+    block a turn for ten minutes, and its own two retries run *underneath* :func:`retry`'s
+    three attempts, so one call could be tried nine times. Here every request has ``timeout``
+    seconds (5 s to connect), and ``max_retries=0`` leaves retrying to :func:`retry` alone.
+    ``http_client`` lets tests put a mock transport underneath. ``openai.Timeout`` is the
+    SDK's own type, whichever HTTP library this SDK version is built on.
+    """
+    from openai import OpenAI, Timeout
+
+    return OpenAI(
+        api_key=api_key,
+        timeout=Timeout(timeout, connect=min(timeout, _OPENAI_CONNECT_TIMEOUT)),
+        max_retries=0,
+        http_client=http_client,
+    )
 
 
 def jira_is_transient(exc: BaseException) -> bool:

@@ -8,20 +8,33 @@ tested on the predicates directly, so the wrapper tests can use terminal errors 
 instant (no real backoff).
 """
 
+import importlib
+from collections.abc import Callable
+from typing import Any
 from urllib.error import HTTPError, URLError
 
 import httpx
 import openai
 import pytest
 
+from smartdesk.agent.answer import OpenAIAnswerer
+from smartdesk.agent.drafter import OpenAITicketDrafter
+from smartdesk.agent.intents import OpenAIIntentClassifier
+from smartdesk.ingestion.embed import OpenAIEmbedder
 from smartdesk.resilience import (
+    OPENAI_TIMEOUT_SECONDS,
     ServiceError,
     call_jira,
     call_openai,
     jira_is_transient,
+    openai_client,
     openai_is_transient,
     retry,
 )
+
+# The HTTP library underneath this OpenAI SDK version (httpx in 1.x, httpx2 later), so the
+# mock transport below is the kind the SDK's client accepts.
+_sdk_http = importlib.import_module(openai.DefaultHttpxClient.__mro__[1].__module__.split(".")[0])
 
 
 class _Boom(RuntimeError):
@@ -171,3 +184,88 @@ def test_call_jira_lets_unrelated_errors_propagate() -> None:
 
     with pytest.raises(_Boom):
         call_jira(bug)
+
+
+# --- openai_client: one retry layer, a bounded timeout -----------------------------------
+
+
+def test_openai_client_turns_off_sdk_retries_and_bounds_the_timeout() -> None:
+    client = openai_client("sk-test", timeout=12.0)
+    assert client.max_retries == 0  # retry() is the only retry layer
+    assert isinstance(client.timeout, openai.Timeout)
+    assert (client.timeout.read, client.timeout.connect) == (12.0, 5.0)
+
+
+def test_openai_client_default_timeout_fits_the_consoles_wait() -> None:
+    client = openai_client("sk-test")
+    assert isinstance(client.timeout, openai.Timeout)
+    assert client.timeout.read == OPENAI_TIMEOUT_SECONDS
+    # Three attempts plus backoff (0.5 + 1.0 s) must give up before the console's 60 s read.
+    assert 3 * OPENAI_TIMEOUT_SECONDS + 1.5 < 60
+
+
+def test_a_short_timeout_also_caps_the_connect_timeout() -> None:
+    client = openai_client("sk-test", timeout=2.0)
+    assert isinstance(client.timeout, openai.Timeout)
+    assert client.timeout.connect == 2.0
+
+
+@pytest.mark.parametrize(
+    "adapter", [OpenAIAnswerer, OpenAITicketDrafter, OpenAIIntentClassifier, OpenAIEmbedder]
+)
+def test_every_openai_adapter_uses_the_bounded_client(adapter: type) -> None:
+    client = adapter("sk-test", timeout=7.0)._client
+    assert client.max_retries == 0
+    assert client.timeout.read == 7.0
+
+
+def _counting_client(handler: Any) -> openai.OpenAI:
+    """A bounded client whose requests all go to ``handler`` (a mock transport)."""
+    transport = _sdk_http.MockTransport(handler)
+    return openai_client("sk-test", http_client=openai.DefaultHttpxClient(transport=transport))
+
+
+def _embed(client: openai.OpenAI) -> object:
+    return client.embeddings.create(model="text-embedding-3-small", input=["hi"])
+
+
+def _unavailable(request: Any) -> Any:
+    return _sdk_http.Response(503, request=request)
+
+
+def _hangs(request: Any) -> Any:
+    raise _sdk_http.ReadTimeout("slow", request=request)
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [(_unavailable, openai.InternalServerError), (_hangs, openai.APITimeoutError)],
+    ids=["5xx", "timeout"],
+)
+def test_a_failing_openai_call_is_sent_exactly_three_times(
+    failure: Callable[[Any], Any], expected: type[Exception]
+) -> None:
+    """Over a real client: our three attempts, not three times the SDK's own three."""
+    requests: list[Any] = []
+
+    def handler(request: Any) -> Any:
+        requests.append(request)
+        return failure(request)
+
+    client = _counting_client(handler)
+    with pytest.raises(expected):
+        retry(lambda: _embed(client), is_transient=openai_is_transient, sleep=lambda _s: None)
+    assert len(requests) == 3
+
+
+def test_a_terminal_openai_error_is_sent_once() -> None:
+    requests: list[Any] = []
+
+    def handler(request: Any) -> Any:
+        requests.append(request)
+        return _sdk_http.Response(401, request=request, json={"error": {"message": "bad key"}})
+
+    client = _counting_client(handler)
+    with pytest.raises(openai.AuthenticationError):
+        retry(lambda: _embed(client), is_transient=openai_is_transient, sleep=lambda _s: None)
+    assert len(requests) == 1
