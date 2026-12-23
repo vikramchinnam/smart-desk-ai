@@ -32,6 +32,25 @@ polite "try again shortly" rather than a stack trace in the chat or on the CLI.
   can simply retry the same turn); the CLI commands catch it and exit non-zero with the
   message. This module only decides *what* a failed call becomes.
 
+## Outage drills (demoing degradation)
+
+`simulated_outage(outage)` is a context manager that makes one backend look unreachable for
+the calls made inside it. `outage` is one of:
+
+| `outage` | What fails |
+|---|---|
+| `assistant` | every OpenAI call (`call_openai`, any `part`) |
+| `answer` | only the answer model (`part="answer"`) |
+| `drafter` | only the ticket drafter (`part="drafter"`) |
+| `ticketing` | every Jira call (`call_jira`) |
+
+A drilled call raises the same `ServiceError` an exhausted retry would, chained to a
+`SimulatedOutageError` for the logs, without calling the backend. Everything above the
+wrappers therefore runs its **real** degradation handling. The setting lives in a
+`ContextVar`, so it covers one request's turn and no other session. The API takes it as the
+`simulate_outage` request field, and the console sets it from **Demo tools → Simulate an
+outage**.
+
 ## How to use
 
 ```python
@@ -39,6 +58,10 @@ from smartdesk.resilience import call_openai, call_jira
 
 response = call_openai(lambda: client.chat.completions.create(...))
 ticket = call_jira(lambda: self._post(url, body, auth))
+answer = call_openai(lambda: ..., part="answer")  # a drill can target this part alone
+
+with simulated_outage("ticketing"):
+    conversation.send("What's the status of my tickets?")  # the polite Jira-down reply
 ```
 
 ## How it's verified
@@ -47,4 +70,5 @@ ticket = call_jira(lambda: self._post(url, body, auth))
 transient-vs-terminal classification (injected `sleep`), and the `ServiceError` translation
 for both wrappers. Degradation at the boundaries is covered by
 [`tests/test_graph.py`](../../tests/test_graph.md) and
-[`tests/test_cli.py`](../../tests/test_cli.md).
+[`tests/test_cli.py`](../../tests/test_cli.md). Drills are covered by
+[`tests/test_outage_drill.py`](../../tests/test_outage_drill.md).

@@ -95,7 +95,8 @@ class OpenAITicketDrafter:
                     {"role": "system", "content": DRAFT_SYSTEM_PROMPT},
                     {"role": "user", "content": _prompt(issue, history)},
                 ],
-            )
+            ),
+            part="drafter",
         )
         return parse_fields(response.choices[0].message.content or "", issue)
 

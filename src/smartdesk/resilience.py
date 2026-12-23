@@ -11,11 +11,19 @@ stack trace surfacing in the chat or on the command line.
 The two call-site wrappers, :func:`call_openai` and :func:`call_jira`, are the seam the
 adapters use: they own the retry policy and the user-facing wording in one place, so every
 OpenAI or Jira call degrades identically no matter which flow triggered it.
+
+**Outage drills.** :func:`simulated_outage` makes one backend look unreachable for the calls
+made inside it, so the degradation paths can be shown on demand (the console's *Simulate an
+outage* switch). The wrappers raise the same :class:`ServiceError` a real outage would, so
+everything above them runs its real handling; nothing below them is called. It is scoped to
+the current context (one request's turn), so other sessions are unaffected.
 """
 
 import time
-from collections.abc import Callable
-from typing import TypeVar
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Literal, TypeVar
 
 T = TypeVar("T")
 
@@ -30,6 +38,39 @@ _TICKETING_DOWN = (
     "I'm having trouble reaching the ticketing system right now, so I couldn't complete "
     "that. Please try again shortly."
 )
+
+
+Outage = Literal["assistant", "answer", "drafter", "ticketing"]
+"""What an outage drill takes down: every model call (``assistant``), only the answer model
+(``answer``), only the ticket drafter (``drafter``), or the ticketing system (``ticketing``)."""
+
+_SIMULATED: ContextVar[str | None] = ContextVar("smartdesk_simulated_outage", default=None)
+
+
+class SimulatedOutageError(ConnectionError):
+    """The technical cause chained under a drill's :class:`ServiceError`, for the logs."""
+
+
+@contextmanager
+def simulated_outage(outage: str | None) -> Iterator[None]:
+    """Within this block, calls to ``outage``'s backend fail as if it were unreachable.
+
+    ``None`` simulates nothing. The setting is per context, so only this turn is affected.
+    """
+    token = _SIMULATED.set(outage)
+    try:
+        yield
+    finally:
+        _SIMULATED.reset(token)
+
+
+def _drill(part: str, service: str, message: str) -> None:
+    """Fail now, as an exhausted retry would, if a drill has this call's backend down."""
+    outage = _SIMULATED.get()
+    if outage is not None and outage in (part, service):
+        raise ServiceError(message, service=service) from SimulatedOutageError(
+            f"simulated {outage} outage"
+        )
 
 
 class ServiceError(RuntimeError):
@@ -100,8 +141,11 @@ def jira_is_transient(exc: BaseException) -> bool:
     return isinstance(exc, URLError | TimeoutError)
 
 
-def call_openai(operation: Callable[[], T]) -> T:
+def call_openai(operation: Callable[[], T], *, part: str = "assistant") -> T:
     """Run an OpenAI call with retry, surfacing an exhausted/terminal failure politely.
+
+    ``part`` names what the call is for (``answer``, ``drafter``, ``classifier``, …) so an
+    outage drill can take down one part of the assistant on its own.
 
     Only OpenAI's own error hierarchy (``openai.APIError`` and its connection/timeout
     subclasses) is converted to a :class:`ServiceError`; anything else propagates so real
@@ -109,6 +153,7 @@ def call_openai(operation: Callable[[], T]) -> T:
     """
     import openai
 
+    _drill(part, "assistant", _ASSISTANT_DOWN)
     try:
         return retry(operation, is_transient=openai_is_transient)
     except openai.APIError as exc:
@@ -124,6 +169,7 @@ def call_jira(operation: Callable[[], T]) -> T:
     """
     from urllib.error import URLError
 
+    _drill("ticketing", "ticketing", _TICKETING_DOWN)
     try:
         return retry(operation, is_transient=jira_is_transient)
     except (URLError, TimeoutError, KeyError, ValueError) as exc:

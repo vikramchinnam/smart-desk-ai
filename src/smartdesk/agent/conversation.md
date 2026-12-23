@@ -60,3 +60,11 @@ the turn retries once the backend recovers.
 [`tests/test_graph.py`](../../../tests/test_graph.md) drives whole conversations through
 `send`, and [`tests/test_cli.py`](../../../tests/test_cli.md) covers the `chat` loop against
 a fake conversation.
+
+## After a backend outage
+
+A turn that hits a `ServiceError` returns the polite message and leaves the session state as
+it was, so repeating the turn retries. The exception is an email given in that turn: it is
+kept, so the employee isn't asked for it again. A pending email request only captures a reply
+that has an email in it. Anything else is a fresh turn, so the conversation can't get stuck
+re-asking.

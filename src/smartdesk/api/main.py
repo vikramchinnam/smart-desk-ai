@@ -37,6 +37,7 @@ from smartdesk.agent.conversation import Conversation, NoDraftError, Reply, Tick
 from smartdesk.agent.trace import TraceEvent
 from smartdesk.config import Settings, get_settings
 from smartdesk.models import Citation, Ticket, TicketDraft
+from smartdesk.resilience import Outage, simulated_outage
 from smartdesk.retrieval.switch import SearchMode
 from smartdesk.wiring import build_answer_cache, build_conversation
 
@@ -53,6 +54,8 @@ class ChatRequest(BaseModel):
     session_id: str | None = None
     search_mode: SearchMode | None = None
     """How to search the knowledge base from this turn on; omit to keep the session's mode."""
+    simulate_outage: Outage | None = None
+    """Demo drill: make this backend look unreachable for this turn only (see resilience)."""
 
 
 class ChatResponse(BaseModel):
@@ -93,6 +96,7 @@ class TicketViewRequest(BaseModel):
 
     session_id: str
     ticket_id: str = Field(min_length=1)
+    simulate_outage: Outage | None = None
 
 
 class TicketCommentRequest(TicketViewRequest):
@@ -108,6 +112,7 @@ class TicketFormRequest(BaseModel):
     action: Literal["create", "cancel"]
     fields: TicketEdits | None = None
     """Required to create; the reporter email always stays the session's."""
+    simulate_outage: Outage | None = None
 
 
 class _SessionRegistry:
@@ -151,10 +156,13 @@ class _SessionRegistry:
         return session_id, conversation
 
 
-def create_app(factory: ConversationFactory) -> FastAPI:
+def create_app(
+    factory: ConversationFactory, *, clear_cache: Callable[[], int] | None = None
+) -> FastAPI:
     """Build the FastAPI app, wiring new conversations through ``factory``.
 
     ``factory`` is called once per new session; injecting it keeps the app testable offline.
+    ``clear_cache`` empties the shared answer cache and returns how many answers it held.
     """
     app = FastAPI(
         title="SmartDesk AI",
@@ -167,6 +175,11 @@ def create_app(factory: ConversationFactory) -> FastAPI:
     def health() -> dict[str, str]:
         """Liveness probe — no agent dependencies touched."""
         return {"status": "ok"}
+
+    @app.post("/cache/clear")
+    def cache_clear() -> dict[str, int]:
+        """Empty the shared answer cache, so every question is searched and answered afresh."""
+        return {"cleared": clear_cache() if clear_cache is not None else 0}
 
     @app.post("/chat", response_model=ChatResponse)
     def chat(request: ChatRequest) -> ChatResponse:
@@ -181,7 +194,8 @@ def create_app(factory: ConversationFactory) -> FastAPI:
         except KeyError:
             raise HTTPException(status_code=404, detail="Unknown session_id.") from None
         try:
-            reply = _send(conversation, request)
+            with simulated_outage(request.simulate_outage):
+                reply = _send(conversation, request)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         return ChatResponse.of(session_id, conversation, reply)
@@ -202,7 +216,8 @@ def create_app(factory: ConversationFactory) -> FastAPI:
             raise HTTPException(status_code=422, detail="Creating a ticket needs its fields.")
         edits = request.fields if request.action == "create" else None
         try:
-            reply = conversation.submit_ticket(edits)
+            with simulated_outage(request.simulate_outage):
+                reply = conversation.submit_ticket(edits)
         except NoDraftError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         return ChatResponse.of(session_id, conversation, reply)
@@ -214,7 +229,8 @@ def create_app(factory: ConversationFactory) -> FastAPI:
             session_id, conversation = registry.resolve(request.session_id)
         except KeyError:
             raise HTTPException(status_code=404, detail="Unknown session_id.") from None
-        reply = conversation.view_ticket(request.ticket_id)
+        with simulated_outage(request.simulate_outage):
+            reply = conversation.view_ticket(request.ticket_id)
         return ChatResponse.of(session_id, conversation, reply)
 
     @app.post("/chat/ticket/comment", response_model=ChatResponse)
@@ -229,7 +245,8 @@ def create_app(factory: ConversationFactory) -> FastAPI:
         except KeyError:
             raise HTTPException(status_code=404, detail="Unknown session_id.") from None
         try:
-            reply = conversation.comment_on_ticket(request.ticket_id, request.text)
+            with simulated_outage(request.simulate_outage):
+                reply = conversation.comment_on_ticket(request.ticket_id, request.text)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
         return ChatResponse.of(session_id, conversation, reply)
@@ -252,13 +269,14 @@ def create_app(factory: ConversationFactory) -> FastAPI:
 
         def turn() -> None:
             try:
-                reply = _send(
-                    conversation,
-                    request,
-                    lambda e: lines.put(
-                        json.dumps({"type": "event", "event": e.model_dump(mode="json")})
-                    ),
-                )
+                with simulated_outage(request.simulate_outage):  # this thread's context
+                    reply = _send(
+                        conversation,
+                        request,
+                        lambda e: lines.put(
+                            json.dumps({"type": "event", "event": e.model_dump(mode="json")})
+                        ),
+                    )
                 final = ChatResponse.of(session_id, conversation, reply)
                 lines.put(json.dumps({"type": "reply", **final.model_dump(mode="json")}))
             except Exception:  # noqa: BLE001 - reported to the client as the stream's last line
@@ -289,24 +307,35 @@ def _send(
     return conversation.send(request.message, **kwargs)
 
 
-def _production_factory() -> ConversationFactory:
-    """A factory that builds live conversations, loading configuration lazily on first use.
+class _ProductionFactory:
+    """Builds live conversations sharing one answer cache, which it can also clear.
 
     Settings are resolved once, on the first new session, not at import time — so importing
     this module never requires an API key, and a misconfiguration surfaces as a clear error
     on the first request rather than crashing the server at startup.
     """
-    settings_cache: list[Settings] = []  # one-slot cache; populated on first call
-    # One answer cache for every session: a knowledge-base answer doesn't depend on who asks.
-    answer_cache: list[AnswerCache | None] = []
 
-    def factory() -> Conversation:
-        if not settings_cache:
-            settings_cache.append(get_settings())
-            answer_cache.append(build_answer_cache(settings_cache[0]))
-        return build_conversation(settings_cache[0], answer_cache=answer_cache[0])
+    def __init__(self) -> None:
+        self._settings: Settings | None = None
+        # One answer cache for every session: a knowledge-base answer doesn't depend on who
+        # asks.
+        self._answer_cache: AnswerCache | None = None
 
-    return factory
+    def __call__(self) -> Conversation:
+        if self._settings is None:
+            self._settings = get_settings()
+            self._answer_cache = build_answer_cache(self._settings)
+        return build_conversation(self._settings, answer_cache=self._answer_cache)
+
+    def clear_cache(self) -> int:
+        """Empty the shared answer cache; returns how many answers it held."""
+        cache = self._answer_cache
+        if cache is None:
+            return 0
+        held = len(cache)
+        cache.clear()
+        return held
 
 
-app = create_app(_production_factory())
+_factory = _ProductionFactory()
+app = create_app(_factory, clear_cache=_factory.clear_cache)

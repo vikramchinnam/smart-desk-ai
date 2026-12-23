@@ -176,6 +176,7 @@ def post_chat_stream(
     on_event: Callable[[TraceEvent], None],
     *,
     search_mode: str | None = None,
+    outage: str | None = None,
     timeout: float = 60.0,
 ) -> dict[str, object]:
     """POST one turn to ``/chat/stream``: hand each trace event to ``on_event`` as it
@@ -191,6 +192,8 @@ def post_chat_stream(
         payload["session_id"] = session_id
     if search_mode is not None:
         payload["search_mode"] = search_mode
+    if outage is not None:
+        payload["simulate_outage"] = outage
     with httpx.stream("POST", f"{base_url}/chat/stream", json=payload, timeout=timeout) as response:
         response.raise_for_status()
         for line in response.iter_lines():
@@ -242,6 +245,7 @@ def send_turn(
     on_event: Callable[[TraceEvent], None],
     *,
     search_mode: str | None = None,
+    outage: str | None = None,
 ) -> tuple[dict[str, object], bool]:
     """Send one turn; if the backend no longer knows the session, start a new one and resend.
 
@@ -253,12 +257,16 @@ def send_turn(
         httpx.HTTPError, StreamError: as :func:`post_chat_stream`, for any other failure.
     """
     try:
-        reply = post_chat_stream(base_url, message, session_id, on_event, search_mode=search_mode)
+        reply = post_chat_stream(
+            base_url, message, session_id, on_event, search_mode=search_mode, outage=outage
+        )
         return reply, False
     except httpx.HTTPStatusError as exc:
         if session_id is None or exc.response.status_code != 404:
             raise
-    reply = post_chat_stream(base_url, message, None, on_event, search_mode=search_mode)
+    reply = post_chat_stream(
+        base_url, message, None, on_event, search_mode=search_mode, outage=outage
+    )
     return reply, True
 
 
@@ -311,6 +319,7 @@ def post_ticket_form(
     action: str,
     fields: dict[str, object] | None,
     *,
+    outage: str | None = None,
     timeout: float = 60.0,
 ) -> dict[str, object]:
     """Submit the ticket form: create the drafted ticket with ``fields``, or cancel it.
@@ -318,7 +327,12 @@ def post_ticket_form(
     Raises:
         httpx.HTTPError: on a transport failure or a non-2xx status (409: no draft waiting).
     """
-    payload = {"session_id": session_id, "action": action, "fields": fields}
+    payload = {
+        "session_id": session_id,
+        "action": action,
+        "fields": fields,
+        "simulate_outage": outage,
+    }
     response = httpx.post(f"{base_url}/chat/ticket", json=payload, timeout=timeout)
     response.raise_for_status()
     result: dict[str, object] = response.json()
@@ -337,6 +351,48 @@ def post_ticket_action(
     response.raise_for_status()
     result: dict[str, object] = response.json()
     return result
+
+
+def post_clear_cache(base_url: str, *, timeout: float = 15.0) -> int:
+    """Empty the backend's shared answer cache; returns how many answers it held.
+
+    Raises:
+        httpx.HTTPError: on a transport failure or a non-2xx status.
+    """
+    response = httpx.post(f"{base_url}/cache/clear", timeout=timeout)
+    response.raise_for_status()
+    return int(response.json().get("cleared", 0))
+
+
+# The outage drills the console offers: (label, what the audience will see).
+OUTAGES: dict[str, tuple[str, str]] = {
+    "off": ("Off", "Everything runs normally."),
+    "assistant": (
+        "Assistant model (every model call)",
+        'Every message gets a polite "try again shortly". Nothing is lost: send it again '
+        "once the drill is off.",
+    ),
+    "answer": (
+        "Answer model only",
+        "Routing and search still work. New questions get the polite reply, but questions "
+        "already in the answer cache are still answered.",
+    ),
+    "drafter": (
+        "Ticket drafter",
+        "Tickets are still drafted, from the plain fallback: your own words, no category or "
+        "priority suggestion.",
+    ),
+    "ticketing": (
+        "Jira",
+        "Creating a ticket, status and comments fail politely. The ticket form keeps your "
+        "edits, so Create works once Jira is back.",
+    ),
+}
+
+
+def outage_choice(value: str | None) -> str | None:
+    """The drill to send with requests: None when the switch is off."""
+    return None if value in (None, "off") else value
 
 
 def ticket_from(data: dict[str, object]) -> Ticket | None:
@@ -635,7 +691,8 @@ def _bm25_step(event: TraceEvent) -> TraceStep | None:
             if down == "1"
             else f"{verb} {down} (most: {_bm25_move(drop, '')})"
         )
-    return TraceStep("BM25 keyword match", " · ".join(moves) or "Kept the dense order")
+    # Reciprocal Rank Fusion: score = 1/(60 + dense rank) + 1/(60 + BM25 rank).
+    return TraceStep("BM25 + RRF fusion", " · ".join(moves) or "Kept the dense order")
 
 
 def _compare_step(event: TraceEvent) -> TraceStep | None:
@@ -838,7 +895,7 @@ def _ranking_html(rows: tuple[RankRow, ...]) -> str:
         return ""
     head = (
         '<colgroup><col style="width:22px"><col><col></colgroup>'
-        "<tr><th>#</th><th>Dense alone</th><th>Hybrid: dense + BM25</th></tr>"
+        "<tr><th>#</th><th>Dense alone</th><th>Hybrid: dense + BM25, fused by RRF</th></tr>"
     )
     body = []
     for row in rows:
@@ -854,7 +911,8 @@ def _ranking_html(rows: tuple[RankRow, ...]) -> str:
         )
     legend = (
         '<div class="sd-rank-note">▲▼ places BM25 moved it vs dense · ★ new: not in dense\'s '
-        "list · <s>struck</s>: dropped by the hybrid</div>"
+        "list · <s>struck</s>: dropped by the hybrid · RRF score = 1/(60+dense rank) + "
+        "1/(60+BM25 rank)</div>"
     )
     return f'<table class="sd-rank">{head}{"".join(body)}</table>{legend}'
 
@@ -954,6 +1012,10 @@ header[data-testid="stHeader"] { background: transparent; }
 .sd-snap-list .sd-trow { padding: 3px 0; }
 .sd-snap-out { margin-left: 6px; color: #1f7a58; font-weight: 600; }
 .st-key-chat_panel [data-testid="stChatMessageContent"]:has(.sd-snap) { width: 85%; }
+.sd-outage { display: inline-block; background: #fdecea; color: #b42318;
+  border: 1px solid #f4c7c3; border-radius: 999px; padding: 3px 12px; font-size: .85rem;
+  font-weight: 600; white-space: nowrap; }
+[data-testid="stPopoverBody"]:has(.st-key-tools_panel) { width: min(460px, 90vw); }
 .sd-st { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: .74rem;
   font-weight: 600; margin-left: 6px; vertical-align: 1px; }
 .sd-st-open { background: #e4eefb; color: #2459a8; }
@@ -1099,7 +1161,7 @@ header[data-testid="stHeader"] { background: transparent; }
 _SEARCH_MODES = {
     "dense": ("Dense", "Meaning only: finds passages that say the same thing in other words."),
     "bm25": ("BM25", "Keywords only: finds passages that use the same words."),
-    "hybrid": ("Hybrid", "Both, fused (the default): meaning and keywords together."),
+    "hybrid": ("Hybrid", "Both, fused by RRF (the default): meaning and keywords together."),
     "compare": ("Compare", "Answers with hybrid, and shows dense alone's ranking beside it."),
 }
 
@@ -1146,6 +1208,26 @@ def run() -> None:
     state.setdefault("steps", [])
     state.setdefault("audit", [])  # list[AuditTurn]
 
+    def clear_answer_cache() -> None:
+        """Demo tools: empty the shared answer cache, and say so in the trace."""
+        pressed = TraceStep("Demo tools", "Clear answer cache pressed")
+        try:
+            cleared = post_clear_cache(api_url())
+        except httpx.HTTPError as exc:
+            _log.warning("Clearing the answer cache failed: %r", exc)
+            st.toast(friendly_error(exc), icon=":material/error:")
+            state.steps = [pressed, TraceStep("Answer cache", "Couldn't clear it", ok=False)]
+            return
+        noun = "answer" if cleared == 1 else "answers"
+        st.toast(f"Cleared {cleared} saved {noun}", icon=":material/delete_sweep:")
+        state.steps = [
+            pressed,
+            TraceStep(
+                "Answer cache",
+                f"Cleared {cleared} saved {noun}: every question is searched and answered afresh",
+            ),
+        ]
+
     def queue_demo(prompt: DemoPrompt) -> None:
         """A demo prompt was clicked: switch the search mode, and send it on this rerun."""
         if prompt.mode:
@@ -1180,6 +1262,34 @@ def run() -> None:
                             width="stretch",
                         )
                         st.caption(demo_caption(demo))
+        with (
+            st.popover("Demo tools", icon=":material/science:", disabled=busy),
+            st.container(key="tools_panel", gap="small"),
+        ):
+            st.markdown("**Answer cache**")
+            st.caption(
+                "Repeat questions are answered from a cache shared by every session. Clear it "
+                "to show a fresh search and answer."
+            )
+            st.button(
+                "Clear answer cache",
+                icon=":material/delete_sweep:",
+                key="clear_cache",
+                on_click=clear_answer_cache,
+            )
+            st.markdown("**Simulate an outage**")
+            st.caption(
+                "Makes one service fail for your own turns only, to show graceful "
+                "degradation. Other sessions are unaffected."
+            )
+            st.radio(
+                "Simulate an outage",
+                options=list(OUTAGES),
+                format_func=lambda key: OUTAGES[key][0],
+                captions=[note for _, note in OUTAGES.values()],
+                key="outage",
+                label_visibility="collapsed",
+            )
         st.html('<span class="sd-toolbar-label">Knowledge-base search</span>', width="content")
         chosen = st.segmented_control(
             "Knowledge-base search",
@@ -1192,6 +1302,13 @@ def run() -> None:
         )
         mode = chosen or "hybrid"  # clicking the selected option clears it
         st.caption(_SEARCH_MODES[mode][1])
+        drill = outage_choice(state.get("outage"))
+        if drill is not None:
+            st.html(
+                f'<span class="sd-outage">Simulated outage: {html.escape(OUTAGES[drill][0])}'
+                "</span>",
+                width="content",
+            )
         return mode
 
     header_slot = st.empty()
@@ -1395,6 +1512,7 @@ def run() -> None:
 
     session = state.session_id
     anchored = state.messages[active] if active is not None else None
+    drill = outage_choice(state.get("outage"))
     if action is not None and anchored is not None and session:
         kind, payload = action
         w = anchored["widget"]
@@ -1420,7 +1538,11 @@ def run() -> None:
                         "Create ticket pressed" if form_action == "create" else "Cancel pressed",
                     ),
                     lambda: post_ticket_form(
-                        api_url(), session, form_action, fields if form_action == "create" else None
+                        api_url(),
+                        session,
+                        form_action,
+                        fields if form_action == "create" else None,
+                        outage=drill,
                     ),
                     apply_form,
                 )
@@ -1443,7 +1565,12 @@ def run() -> None:
                     lambda: post_ticket_action(
                         api_url(),
                         "comment",
-                        {"session_id": session, "ticket_id": ticket.id, "text": text},
+                        {
+                            "session_id": session,
+                            "ticket_id": ticket.id,
+                            "text": text,
+                            "simulate_outage": drill,
+                        },
                     ),
                     apply_card,
                 )
@@ -1453,7 +1580,9 @@ def run() -> None:
                     None,
                     TraceStep("Ticket card", f"Refresh status pressed on {ticket.id}"),
                     lambda: post_ticket_action(
-                        api_url(), "view", {"session_id": session, "ticket_id": ticket.id}
+                        api_url(),
+                        "view",
+                        {"session_id": session, "ticket_id": ticket.id, "simulate_outage": drill},
                     ),
                     apply_card,
                 )
@@ -1463,7 +1592,9 @@ def run() -> None:
                 f"Open {opened}",
                 TraceStep("Ticket list", f"Open pressed on {opened}"),
                 lambda: post_ticket_action(
-                    api_url(), "view", {"session_id": session, "ticket_id": opened}
+                    api_url(),
+                    "view",
+                    {"session_id": session, "ticket_id": opened, "simulate_outage": drill},
                 ),
                 new_line,
             )
@@ -1498,7 +1629,12 @@ def run() -> None:
             working.markdown("_Working…_")
             try:
                 data, restarted = send_turn(
-                    api_url(), prompt, state.session_id, on_event, search_mode=search_mode
+                    api_url(),
+                    prompt,
+                    state.session_id,
+                    on_event,
+                    search_mode=search_mode,
+                    outage=outage_choice(state.get("outage")),
                 )
             except (httpx.HTTPError, StreamError) as exc:
                 _log.warning("SmartDesk turn failed: %r", exc)  # details for the operator

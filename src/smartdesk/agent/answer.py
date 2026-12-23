@@ -163,6 +163,7 @@ class OpenAIAnswerer:
                         "content": f"Context:\n{format_context(chunks)}\n\nQuestion: {question}",
                     },
                 ],
-            )
+            ),
+            part="answer",
         )
         return (response.choices[0].message.content or "").strip()

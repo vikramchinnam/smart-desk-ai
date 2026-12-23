@@ -267,7 +267,8 @@ class AgentNodes:
             out["next_node"] = "confirm_reply"
         elif isinstance(pending, Selection):
             out["next_node"] = "select"
-        elif isinstance(pending, AwaitingEmail):
+        elif isinstance(pending, AwaitingEmail) and email:
+            # The email asked for (or already known, e.g. kept from a turn that failed).
             out["next_node"] = pending.flow
         elif isinstance(pending, TicketOffer) and (_is_yes(message) or _is_email_reply(message)):
             # Accepting the offer that came with a refusal: escalate the refused question.

@@ -23,6 +23,7 @@ from smartdesk.agent.nodes import (
     Confirmation,
     ConversationState,
     Pending,
+    _extract_email,
     created_reply,
 )
 from smartdesk.agent.status import lookup_tickets
@@ -146,7 +147,9 @@ class Conversation:
             # A backend (the assistant model or the ticketing system) is unreachable even
             # after retries. Degrade politely: show the employee a plain message and leave
             # session state (email, pending confirmation/selection) untouched, so simply
-            # repeating the turn retries once the backend recovers (spec §10).
+            # repeating the turn retries once the backend recovers (spec §10). An email
+            # given in this turn is kept, though: the employee shouldn't have to repeat it.
+            self._email = _extract_email(message) or self._email
             self._history.append(("user", message))
             self._history.append(("assistant", exc.user_message))
             trace = self._recorder.drain()

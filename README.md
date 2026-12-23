@@ -293,6 +293,8 @@ business logic, only a session registry and HTTP schemas:
   tickets with its live status (the ticket list's Open and the card's Refresh).
 - `POST /chat/ticket/comment` — `{"session_id", "ticket_id", "text"}`: add the employee's
   comment to one of their own tickets, then return it again (the card's Post comment).
+- `POST /cache/clear` — empty the shared answer cache; returns `{"cleared": n}` (the
+  console's **Demo tools → Clear answer cache**).
 - `POST /chat/stream` — the same request, but the turn streams as newline-delimited JSON: one
   `{"type": "event", "event": …}` line per trace step the moment it happens, then a final
   `{"type": "reply", …}` line with the `/chat` fields. The Streamlit UI uses this to fill in
@@ -349,6 +351,21 @@ External calls fail, so SmartDesk is built to degrade rather than crash (spec §
   or offline trial. It's process-local, so drive it through one long-lived process
   (`smartdesk chat` or `smartdesk serve`); tickets don't persist across separate CLI
   invocations. The default (`jira`) keeps the fail-fast config check for the Jira keys.
+- **Demo it on demand.** In the console, **Demo tools → Simulate an outage** makes one
+  service fail for your own turns only (other sessions are unaffected). A red "Simulated
+  outage" badge shows while it's on. The failure is injected in the resilience wrappers, so
+  what you see is the real handling:
+
+  | Drill | Try | What happens |
+  |---|---|---|
+  | Assistant model | any message | polite "try again shortly"; send it again with the drill off and it works |
+  | Answer model only | a new question, then a cached one | new: polite reply; cached: still answered from the answer cache |
+  | Ticket drafter | report an issue, say yes | the form still appears, from the plain draft (your words, no category or priority) |
+  | Jira | press Create ticket, or check status | polite reply; the form keeps your edits, and Create works once the drill is off |
+
+  The trace marks the failed call red ("Unavailable: replied politely, nothing lost") and
+  the audit log shows it as `…!`. The API takes the same drill as the `simulate_outage`
+  request field.
 - **Never fabricates.** Greetings, small talk, and out-of-scope messages get deterministic
   canned replies (never the model), and the two-gate grounding means a knowledge-base miss
   is an explicit refusal + ticket offer, not an invented answer.

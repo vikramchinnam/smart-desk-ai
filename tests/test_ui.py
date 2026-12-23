@@ -338,7 +338,7 @@ def test_trace_steps_show_bm25_as_its_own_step_in_hybrid_mode() -> None:
         "  lift=it-vpn-setup:3>1  drop=it-password-reset:1>3"
     )
     steps = streamlit_app.trace_steps([_event("knowledge_base", "search", detail)], [])
-    assert [s.name for s in steps[:2]] == ["Knowledge base (dense)", "BM25 keyword match"]
+    assert [s.name for s in steps[:2]] == ["Knowledge base (dense)", "BM25 + RRF fusion"]
     assert steps[0].detail == "3 passage(s) · top score 0.56"
     assert steps[1].detail == "Raised it-vpn-setup 3→1 · lowered it-password-reset 1→3"
 
@@ -488,7 +488,7 @@ def test_a_compare_search_adds_a_dense_vs_hybrid_box_listing_both_rankings() -> 
 
     assert [s.name for s in steps] == [
         "Knowledge base (dense)",
-        "BM25 keyword match",
+        "BM25 + RRF fusion",
         "Dense vs hybrid",
     ]
     assert steps[2].detail == "BM25 changed the top result · 2 of 3 documents in both lists"
@@ -743,6 +743,7 @@ def test_a_drafted_ticket_shows_as_a_form_and_create_posts_the_edits(
                 "category": "IT",
                 "priority": "High",
             },
+            "simulate_outage": None,
         }
     ]
     assert "Done — I've created ticket SD-14." in " ".join(b.value for b in at.markdown)
@@ -803,7 +804,7 @@ def _patch_post(
         def json(self) -> dict:
             return self._body
 
-    def fake_post(url: str, json: dict, timeout: float) -> _Resp:  # noqa: A002
+    def fake_post(url: str, json: dict | None = None, timeout: float = 0) -> _Resp:  # noqa: A002
         calls.append((url, json))
         return _Resp(respond(url, json))
 
@@ -860,7 +861,12 @@ def test_a_ticket_card_posts_a_comment_and_shows_the_updated_ticket(
     assert posted == [
         (
             "http://localhost:8000/chat/ticket/comment",
-            {"session_id": "sess-1", "ticket_id": "SD-14", "text": "Still flickering."},
+            {
+                "session_id": "sess-1",
+                "ticket_id": "SD-14",
+                "text": "Still flickering.",
+                "simulate_outage": None,
+            },
         )
     ]
     assert "Sent — I've added your comment to SD-14." in " ".join(b.value for b in at.markdown)
@@ -899,7 +905,10 @@ def test_a_ticket_list_opens_the_ticket_clicked(monkeypatch: pytest.MonkeyPatch)
 
     assert not at.exception
     assert posted == [
-        ("http://localhost:8000/chat/ticket/view", {"session_id": "sess-1", "ticket_id": "SD-1"})
+        (
+            "http://localhost:8000/chat/ticket/view",
+            {"session_id": "sess-1", "ticket_id": "SD-1", "simulate_outage": None},
+        )
     ]
     msgs = at.session_state.messages
     kinds = [(m["widget"]["kind"] if m.get("widget") else None) for m in msgs]
@@ -943,4 +952,41 @@ def test_a_comment_then_its_read_back_are_labelled_as_two_different_steps() -> N
     assert [(s.name, s.detail) for s in steps[1:3]] == [
         ("Ticketing · comment", "Reply added to SD-15, as a@x.example"),
         ("Ticketing · re-read", "Read SD-15 back so the card shows your comment, as a@x.example"),
+    ]
+
+
+def test_outage_choice_sends_nothing_when_the_switch_is_off() -> None:
+    assert streamlit_app.outage_choice(None) is None
+    assert streamlit_app.outage_choice("off") is None
+    assert streamlit_app.outage_choice("ticketing") == "ticketing"
+    assert set(streamlit_app.OUTAGES) == {"off", "assistant", "answer", "drafter", "ticketing"}
+
+
+def test_a_simulated_outage_is_sent_with_the_turn_and_shown_as_a_badge(monkeypatch) -> None:
+    final = {
+        "session_id": "sess-1",
+        "reply": "I'm having trouble reaching the ticketing system right now.",
+        "trace": [],
+    }
+    calls = _patch_stream(monkeypatch, lambda _p: _ndjson(final, []))
+    at = AppTest.from_file(_APP, default_timeout=15)
+    at.session_state["outage"] = "ticketing"
+    at.run()
+    assert any("Simulated outage: Jira" in h.proto.body for h in at.get("html"))
+    at.chat_input[0].set_value("my tickets").run()
+
+    assert not at.exception
+    assert calls[0][1]["simulate_outage"] == "ticketing"
+
+
+def test_clear_answer_cache_reports_how_many_were_cleared(monkeypatch) -> None:
+    calls = _patch_post(monkeypatch, lambda url, body: {"cleared": 3})
+    at = AppTest.from_file(_APP, default_timeout=15).run()
+    at.button(key="clear_cache").click().run()
+
+    assert not at.exception
+    assert calls == [("http://localhost:8000/cache/clear", None)]
+    assert [(s.name, s.detail) for s in at.session_state.steps] == [
+        ("Demo tools", "Clear answer cache pressed"),
+        ("Answer cache", "Cleared 3 saved answers: every question is searched and answered afresh"),
     ]
