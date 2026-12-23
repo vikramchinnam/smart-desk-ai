@@ -35,8 +35,8 @@ fake evaluator, and `ragas` is an optional extra so the core install stays light
 | Retriever | `HybridRetriever` (dense + BM25, RRF) — the retained production tier (eval/BASELINE.md) |
 | Answerer | `OpenAIAnswerer`, `gpt-4o-mini`, temperature 0 |
 | Judge / embeddings | Ragas over `gpt-4o-mini` + `text-embedding-3-small` (OpenAI) |
-| Index | persistent ChromaDB at `./.chroma`, 59 chunks across 20 documents |
-| Gold set | [`eval/gold_set.json`](gold_set.json) — 37 answerable questions scored (13 GAPS negatives excluded) |
+| Index | persistent ChromaDB at `./.chroma`: **80 chunks across 23 documents** today (59 across 20 for the 2026-12-03 run) |
+| Gold set | [`eval/gold_set.json`](gold_set.json) — the answerable questions are scored (45 today, 37 for the 2026-12-03 run; the 13 GAPS negatives are excluded) |
 | Gate | k = 5, T = 0.40 (the production grounding gate) |
 
 Reproduce:
@@ -101,3 +101,40 @@ re-run after three HR policies and eight gold questions were added (see the upda
 eval/BASELINE.md). In a live answer-or-refuse check on the expanded set, 44 of 45
 answerable questions were answered (the miss is it-03, as above) and all 13 unanswerable
 questions were refused.
+
+## Re-run 2026-12-23 — expanded knowledge base
+
+Re-run on today's index (80 chunks across 23 documents) and gold set (45 answerable) with
+`smartdesk eval generation`; **44 of 45 answered and scored, 1 refused** (it-03 again).
+Appended to [`generation_scores.json`](generation_scores.json).
+
+| Metric | 2026-12-03 (37 q) | **2026-12-23 (45 q)** |
+|---|---|---|
+| faithfulness | 0.998 | **0.998** |
+| answer_relevancy | 0.875 | 0.786 |
+| context_precision | 0.863 | 0.852 |
+| context_recall | 0.786 | 0.818 |
+
+**What changed:** faithfulness, the safety number, is unchanged at 0.998, and context recall
+rose. Answer relevancy fell, so it was broken down per question (a separate
+answer-relevancy-only pass over the same answers, mean 0.789):
+
+- The original 37 questions average **0.82**; the eight new HR questions (hr-09 … hr-16)
+  average **0.648**, so most of the drop comes from the new questions.
+- The low end is dominated by a judge artifact, not a wrong answer. **hr-10** ("Can I work
+  from home while I'm still on probation?") scores **0.000** for the answer "Employees still
+  on probation work from the office every day, unless their manager agrees otherwise in
+  writing. Therefore, you cannot work from home while on probation…", which is correct and
+  direct; Ragas' answer relevancy scores an answer 0 when its judge reads it as
+  non-committal, and the policy's own "unless…" clause appears to trigger that. The next
+  lowest (it-05 0.448, it-07 0.564) are correct procedural answers whose steps go beyond
+  the literal question.
+- The judge also logged "returned 1 generations instead of requested 3" on a few samples:
+  answer relevancy averages over three generated questions per answer, so those samples are
+  noisier than usual. Between the two passes over the same day's answers, the mean moved
+  0.786 → 0.789.
+
+Reading: the answers stay grounded (faithfulness 0.998) and the drop in answer relevancy is
+mostly measurement on the new HR questions, led by one zero on a correct answer. A
+re-phrased reference or a stricter judge model would be the next step if this metric is to
+carry weight; no change to the answer path is indicated.

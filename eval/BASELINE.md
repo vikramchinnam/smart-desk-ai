@@ -10,10 +10,10 @@ them: an "improvement" only counts if it moves these numbers on the same gold se
 |---|---|
 | Retriever | `DenseRetriever` (dense top-k, cosine) |
 | Embedding model | `text-embedding-3-small` (OpenAI) |
-| Index | persistent ChromaDB at `./.chroma`, 59 chunks across 20 documents |
-| Gold set | [`eval/gold_set.json`](gold_set.json) — 50 questions (37 answerable, 13 unanswerable) |
-| Metric scope | the 37 answerable questions; the 13 unanswerable negatives are scored by the threshold eval (T6), not here |
-| Date recorded | 2026-12-02 |
+| Index | persistent ChromaDB at `./.chroma`: **80 chunks across 23 documents** today (59 chunks across 20 documents when the control was first recorded) |
+| Gold set | [`eval/gold_set.json`](gold_set.json) — **58 questions (45 answerable, 13 unanswerable)** today (50: 37 + 13 at first record) |
+| Metric scope | the answerable questions; the 13 unanswerable negatives are scored by the threshold eval (T6), not here |
+| Date recorded | 2026-12-02; **latest re-run 2026-12-23** (see the last section) |
 
 Reproduce:
 
@@ -132,3 +132,24 @@ The hybrid stays perfect across all four categories, including the eight new HR 
 and still dominates the dense control (its one miss is the same Onboarding question as
 before). The retention decision is unchanged. The re-ranker was not re-run; it is not
 wired in.
+
+## Re-run 2026-12-23 — all four tiers on today's knowledge base
+
+Re-run of every rung on the current index (80 chunks across 23 documents, checked against
+`kb/`: no source file is newer than the index) and gold set (45 answerable, 13 unanswerable),
+with `smartdesk eval retrieval --retriever {dense,sparse,hybrid,rerank}`:
+
+| Tier | n | Hit@1 | MRR@1 | Hit@3 | MRR@3 | MRR@10 | Onboarding Hit@1 | IT Hit@1 | HR Hit@1 |
+|------|---|-------|-------|-------|-------|--------|------------------|----------|----------|
+| Dense (control) | 45 | 0.978 | 0.978 | 1.000 | 0.985 | 0.985 | 0.857 | 1.000 | 1.000 |
+| Sparse (BM25) | 45 | 0.956 | 0.956 | 1.000 | 0.978 | 0.978 | **1.000** | 0.929 | 0.938 |
+| **Hybrid (dense+BM25, RRF)** | 45 | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** |
+| Hybrid + re-ranker | 45 | 0.978 | 0.978 | _0.978_ | 0.978 | 0.981 | 0.857 | 1.000 | 1.000 |
+
+**What changed since the first record:** the knowledge base grew by three HR policies
+(work from home, expense reimbursement, performance review) and the gold set by eight HR
+questions. The shape of the ladder is the same: the hybrid is still perfect in every
+category and strictly dominates the dense control; sparse alone still trades the Onboarding
+recovery for IT misses, and now also one new HR miss (HR Hit@1 0.938); the re-ranker still
+pushes the same Onboarding question past rank 3 (recovered at k=10). The retention decision
+stands: **hybrid in production, re-ranker not retained.**

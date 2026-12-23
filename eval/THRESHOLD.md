@@ -30,10 +30,10 @@ on the combined system's. The sweep needs no model calls and is fully reproducib
 |---|---|
 | Retriever | `DenseRetriever` (dense top-k, cosine) — the T5 baseline |
 | Embedding model | `text-embedding-3-small` (OpenAI) |
-| Index | persistent ChromaDB at `./.chroma`, 59 chunks across 20 documents |
-| Gold set | [`eval/gold_set.json`](gold_set.json) — 50 questions (37 answerable, 13 unanswerable) |
+| Index | persistent ChromaDB at `./.chroma`: **80 chunks across 23 documents** today (59 across 20 when T was first fitted) |
+| Gold set | [`eval/gold_set.json`](gold_set.json) — **58 questions (45 answerable, 13 unanswerable)** today (50: 37 + 13 at first fit) |
 | Grid | T = 0.00 → 0.60, step 0.02 |
-| Date recorded | 2026-12-03 |
+| Date recorded | 2026-12-03; **latest re-run 2026-12-23** (see the last section) |
 
 Reproduce:
 
@@ -124,3 +124,31 @@ authenticator phone, 0.464) and hr-16 (performance rating scale, 0.500). It woul
 short topic messages such as "tax declaration" (0.50) on the edge. The two-gate design
 exists for exactly this case; the cost is that escalation of these three questions now
 depends on the model gate rather than on the score gate.
+
+## Re-run 2026-12-23 — T stays at 0.40, both gates re-checked
+
+Re-run on today's index (80 chunks across 23 documents) and gold set (45 answerable, 13
+unanswerable): `smartdesk eval threshold --retriever hybrid` reproduces the 2026-12-20 sweep
+exactly, and the dense tier was swept alongside for comparison:
+
+| Tier | T | Prec | Recall | F1 | Halluc (score gate) | OverEsc |
+|---|---|---|---|---|---|---|
+| Hybrid (production) | **0.40 (in use)** | 0.909 | 0.769 | 0.833 | 0.231 | 0.022 |
+| Hybrid | 0.50 (sweep's F1 pick) | 0.812 | 1.000 | 0.897 | 0.000 | 0.067 |
+| Dense | 0.40 | 0.909 | 0.769 | 0.833 | 0.231 | 0.022 |
+| Dense | 0.50 (sweep's F1 pick) | 0.867 | 1.000 | 0.929 | 0.000 | 0.044 |
+
+**End to end, all 13 negatives are still refused** (checked today through the live answer
+path, hybrid, T = 0.40): ten by the score gate (top scores 0.239–0.373) and three by the
+model gate, the same three as on 2026-12-20, near the new HR documents: neg-08 international
+per-diem (top 0.464), neg-09 relocating to another office (0.490) and neg-11 gym timings
+(0.496). On the answerable side, the generation run of the same day answered 44 of 45 (the
+miss is it-03, the known over-escalation; eval/GENERATION.md).
+
+**What changed since the first fit:** on the original 20 documents the score gate alone
+escalated every negative at 0.40 (hallucination 0.000). The three new HR policies lift three
+negatives above 0.40, so the score gate's upper bound on hallucination is now 0.231 and the
+model gate does the rest. Keeping T = 0.40 refuses one answerable question; moving to 0.50
+would refuse three (it-03, it-07, hr-16) to make the score gate alone safe again. The
+decision recorded on 2026-12-20 stands: **T = 0.40, with the two-gate design**, and the
+combined system's measured hallucination rate on the negatives is 0/13.
