@@ -10,7 +10,9 @@ The page is laid out as a console: a header bar (current flow, the session's emp
 chat on the left, and on the right a **Live trace** of the last turn (route, then each
 backend call) and a running **Audit log** of every backend call this session — both built
 from the backend's trace (see :mod:`smartdesk.agent.trace`). Each turn goes through
-``/chat/stream``, so the live trace fills in step by step while the Agent works.
+``/chat/stream``, so the live trace fills in step by step while the Agent works. A **Try
+these** panel offers ready-made demo prompts (:mod:`smartdesk.ui.demo_prompts`), grouped by
+what they show; clicking one switches the search mode if needed and sends it.
 
 Run it with::
 
@@ -27,15 +29,20 @@ import html
 import json
 import logging
 import os
+import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
-from typing import cast
+from functools import cache
+from typing import Any, cast
 
 import httpx
+from pydantic import ValidationError
 
 from smartdesk.agent.trace import TraceEvent
-from smartdesk.models import Citation
+from smartdesk.models import Category, Citation, Priority, Ticket, TicketDraft
+from smartdesk.ui.demo_prompts import DemoGroup, DemoPrompt, DemoPromptsError, load_demo_prompts
 
 _DEFAULT_API_URL = "http://localhost:8000"
 _GREETING = (
@@ -63,6 +70,9 @@ _ROUTE_DETAIL = {
     "decline_offer": "Ticket offer declined",
     "escalate": "Routes to escalation",
     "confirm": "Follow-up to the ticket draft",
+    "confirm  via=form": "Ticket form submitted: your click is the confirmation",
+    "view  via=form": "Opens the ticket you picked, with its live status",
+    "comment  via=form": "Posts your comment: your click is the confirmation",
     "status": "Routes to ticket status",
     "select": "Follow-up: picking a ticket",
     "reply": "Routes to a ticket reply",
@@ -77,7 +87,20 @@ _AUDIT_NAMES = {
     "assistant_model": "model",
     "knowledge_base": "kb",
     "ticketing": "tickets",
+    "cache": "cache",
 }
+
+
+@dataclass(frozen=True)
+class RankRow:
+    """One row of the dense-vs-hybrid table: a rank, the document each search put there,
+    and how the hybrid's document moved compared with dense alone."""
+
+    rank: int
+    dense: str  # "" when dense found fewer documents
+    hybrid: str
+    change: str  # "same", "up 2", "down 3", "new" (not in dense's list) or ""
+    dense_kept: bool = True  # False: dense's document isn't in the hybrid's list at all
 
 
 @dataclass(frozen=True)
@@ -88,6 +111,7 @@ class TraceStep:
     detail: str
     ok: bool = True
     routing: bool = False  # drawn dashed, like a gateway: it decides, it doesn't fetch
+    ranking: tuple[RankRow, ...] = ()  # a side-by-side table under the detail (compare)
 
 
 @dataclass(frozen=True)
@@ -132,6 +156,19 @@ class StreamError(RuntimeError):
     """The backend's turn stream ended with an error, or without a reply."""
 
 
+def parse_event(raw: object) -> TraceEvent | None:
+    """A trace event from the backend, or None if this console doesn't know its kind.
+
+    The backend can be newer than the console (a new step type, say); an unknown step is
+    left out of the trace rather than failing the whole turn.
+    """
+    try:
+        return TraceEvent.model_validate(raw)
+    except ValidationError:
+        _log.warning("Skipping a trace event this console doesn't recognise: %r", raw)
+        return None
+
+
 def post_chat_stream(
     base_url: str,
     message: str,
@@ -139,6 +176,7 @@ def post_chat_stream(
     on_event: Callable[[TraceEvent], None],
     *,
     search_mode: str | None = None,
+    outage: str | None = None,
     timeout: float = 60.0,
 ) -> dict[str, object]:
     """POST one turn to ``/chat/stream``: hand each trace event to ``on_event`` as it
@@ -154,6 +192,8 @@ def post_chat_stream(
         payload["session_id"] = session_id
     if search_mode is not None:
         payload["search_mode"] = search_mode
+    if outage is not None:
+        payload["simulate_outage"] = outage
     with httpx.stream("POST", f"{base_url}/chat/stream", json=payload, timeout=timeout) as response:
         response.raise_for_status()
         for line in response.iter_lines():
@@ -162,13 +202,34 @@ def post_chat_stream(
             item = json.loads(line)
             kind = item.pop("type", None)
             if kind == "event":
-                on_event(TraceEvent.model_validate(item["event"]))
+                event = parse_event(item["event"])
+                if event is not None:
+                    on_event(event)
             elif kind == "reply":
                 result: dict[str, object] = item
                 return result
             elif kind == "error":
                 raise StreamError(str(item.get("detail", "The turn failed.")))
     raise StreamError("The backend ended the turn without a reply.")
+
+
+_CACHE_SKIPPED = {
+    "email": "Not used: messages with an email address are never shared",
+}
+
+
+def cache_note(trace: list[TraceEvent]) -> str | None:
+    """A line under a reply that came from the answer cache, so it's visible in the chat."""
+    for event in trace:
+        if event.component == "cache" and event.action == "hit":
+            stored = _detail_value(event.detail, "stored") or "earlier"
+            if _detail_value(event.detail, "mode") == "compare":
+                return (
+                    f"_⚡ Answer from the cache (saved at {stored}): no model call. "
+                    "The dense-vs-hybrid table in the trace is from a fresh search._"
+                )
+            return f"_⚡ From the answer cache (saved at {stored}): no search, no model call._"
+    return None
 
 
 _SESSION_RESTARTED = (
@@ -184,6 +245,7 @@ def send_turn(
     on_event: Callable[[TraceEvent], None],
     *,
     search_mode: str | None = None,
+    outage: str | None = None,
 ) -> tuple[dict[str, object], bool]:
     """Send one turn; if the backend no longer knows the session, start a new one and resend.
 
@@ -195,13 +257,292 @@ def send_turn(
         httpx.HTTPError, StreamError: as :func:`post_chat_stream`, for any other failure.
     """
     try:
-        reply = post_chat_stream(base_url, message, session_id, on_event, search_mode=search_mode)
+        reply = post_chat_stream(
+            base_url, message, session_id, on_event, search_mode=search_mode, outage=outage
+        )
         return reply, False
     except httpx.HTTPStatusError as exc:
         if session_id is None or exc.response.status_code != 404:
             raise
-    reply = post_chat_stream(base_url, message, None, on_event, search_mode=search_mode)
+    reply = post_chat_stream(
+        base_url, message, None, on_event, search_mode=search_mode, outage=outage
+    )
     return reply, True
+
+
+DRAFT_INTRO = (
+    "Here's the support ticket I'll raise for you. Check the details below and change "
+    "anything that isn't right: nothing is created until you press **Create ticket**."
+)
+_NOT_SET = "Not set"
+
+
+@dataclass(frozen=True)
+class TicketForm:
+    """A drafted ticket awaiting confirmation, as the chat's form shows it."""
+
+    draft: TicketDraft
+    reasons: dict[str, str]
+    round: int  # a new number per draft, so the form's fields start from the new values
+
+
+def ticket_form_from(data: dict[str, object], round_: int) -> TicketForm | None:
+    """The form to show after a reply, or None if no ticket awaits confirmation."""
+    raw = data.get("ticket_draft")
+    if raw is None:
+        return None
+    reasons = cast("dict[str, str]", data.get("draft_reasons") or {})
+    return TicketForm(TicketDraft.model_validate(raw), dict(reasons), round_)
+
+
+def suggestion_caption(field: str, value: str | None, reasons: dict[str, str]) -> str:
+    """The note under an inferred field: what SmartDesk suggested and why."""
+    if value is None:
+        return "Not inferred: choose one if you know it."
+    reason = reasons.get(field)
+    return f"Suggested {value}" + (f": {reason}" if reason else "")
+
+
+def form_fields(summary: str, description: str, category: str, priority: str) -> dict[str, object]:
+    """The submitted form as ``/chat/ticket`` fields ("Not set" sends no value)."""
+    return {
+        "summary": summary.strip(),
+        "description": description.strip(),
+        "category": None if category == _NOT_SET else category,
+        "priority": None if priority == _NOT_SET else priority,
+    }
+
+
+def post_ticket_form(
+    base_url: str,
+    session_id: str,
+    action: str,
+    fields: dict[str, object] | None,
+    *,
+    outage: str | None = None,
+    timeout: float = 60.0,
+) -> dict[str, object]:
+    """Submit the ticket form: create the drafted ticket with ``fields``, or cancel it.
+
+    Raises:
+        httpx.HTTPError: on a transport failure or a non-2xx status (409: no draft waiting).
+    """
+    payload = {
+        "session_id": session_id,
+        "action": action,
+        "fields": fields,
+        "simulate_outage": outage,
+    }
+    response = httpx.post(f"{base_url}/chat/ticket", json=payload, timeout=timeout)
+    response.raise_for_status()
+    result: dict[str, object] = response.json()
+    return result
+
+
+def post_ticket_action(
+    base_url: str, action: str, payload: dict[str, object], *, timeout: float = 60.0
+) -> dict[str, object]:
+    """Open (``view``) or comment on (``comment``) one of the session's tickets.
+
+    Raises:
+        httpx.HTTPError: on a transport failure or a non-2xx status.
+    """
+    response = httpx.post(f"{base_url}/chat/ticket/{action}", json=payload, timeout=timeout)
+    response.raise_for_status()
+    result: dict[str, object] = response.json()
+    return result
+
+
+def post_clear_cache(base_url: str, *, timeout: float = 15.0) -> int:
+    """Empty the backend's shared answer cache; returns how many answers it held.
+
+    Raises:
+        httpx.HTTPError: on a transport failure or a non-2xx status.
+    """
+    response = httpx.post(f"{base_url}/cache/clear", timeout=timeout)
+    response.raise_for_status()
+    return int(response.json().get("cleared", 0))
+
+
+# The outage drills the console offers: (label, what the audience will see).
+OUTAGES: dict[str, tuple[str, str]] = {
+    "off": ("Off", "Everything runs normally."),
+    "assistant": (
+        "Assistant model (every model call)",
+        'Every message gets a polite "try again shortly". Nothing is lost: send it again '
+        "once the drill is off.",
+    ),
+    "answer": (
+        "Answer model only",
+        "Routing and search still work. New questions get the polite reply, but questions "
+        "already in the answer cache are still answered.",
+    ),
+    "drafter": (
+        "Ticket drafter",
+        "Tickets are still drafted, from the plain fallback: your own words, no category or "
+        "priority suggestion.",
+    ),
+    "ticketing": (
+        "Jira",
+        "Creating a ticket, status and comments fail politely. The ticket form keeps your "
+        "edits, so Create works once Jira is back.",
+    ),
+}
+
+
+def outage_choice(value: str | None) -> str | None:
+    """The drill to send with requests: None when the switch is off."""
+    return None if value in (None, "off") else value
+
+
+def ticket_from(data: dict[str, object]) -> Ticket | None:
+    """The ticket a reply opened (for the ticket card), if any."""
+    raw = data.get("ticket_view")
+    return None if raw is None else Ticket.model_validate(raw)
+
+
+def choices_from(data: dict[str, object]) -> list[Ticket]:
+    """The tickets a reply listed to choose from."""
+    return [Ticket.model_validate(t) for t in cast("list[object]", data.get("ticket_choices", []))]
+
+
+TICKET_INTRO = (
+    "Here's your ticket. Its live status and updates are below, and you can add a comment there."
+)
+
+
+def widget_intro(data: dict[str, object], reply: str) -> str:
+    """The chat text above a form, card or list (which shows the details itself)."""
+    if data.get("ticket_draft") is not None:
+        return DRAFT_INTRO
+    if data.get("ticket_view") is not None:
+        return reply if reply.startswith("Sent") else TICKET_INTRO
+    choices = data.get("ticket_choices") or []
+    if choices:
+        return (
+            f"You have {len(cast('list[object]', choices))} tickets. Open one below, "
+            "or reply with its number."
+        )
+    return reply
+
+
+_STATUS_CLASS = {
+    "Open": "open",
+    "In Progress": "progress",
+    "Resolved": "resolved",
+    "Closed": "closed",
+}
+
+
+def _status_pill(ticket: Ticket) -> str:
+    kind = _STATUS_CLASS.get(ticket.status.value, "open")
+    return f'<span class="sd-st sd-st-{kind}">{html.escape(ticket.status.value)}</span>'
+
+
+def ticket_row_html(ticket: Ticket) -> str:
+    """One line of the ticket list: id, status and summary."""
+    return (
+        f'<div class="sd-trow"><b>{html.escape(ticket.id)}</b> {_status_pill(ticket)} '
+        f"<span>{html.escape(ticket.summary)}</span></div>"
+    )
+
+
+def ticket_card_html(ticket: Ticket) -> str:
+    """The ticket card: id, status, summary, category, priority, link and the updates."""
+    facts = [
+        f"<span><i>Category</i> {html.escape(ticket.category.value)}</span>"
+        if ticket.category
+        else "",
+        f"<span><i>Priority</i> {html.escape(ticket.priority.value)}</span>"
+        if ticket.priority
+        else "",
+        f'<a href="{html.escape(ticket.url)}" target="_blank">Open in Jira ↗</a>'
+        if ticket.url
+        else "",
+    ]
+    updates = []
+    for comment in ticket.comments:
+        mine = comment.startswith("Reply from ")
+        who, _, body = comment.partition(": ") if mine else ("Support team", "", comment)
+        who = "You" if mine else who
+        cls = "sd-upd sd-upd-me" if mine else "sd-upd"
+        updates.append(
+            f'<div class="{cls}"><b>{html.escape(who)}</b> {html.escape(body or comment)}</div>'
+        )
+    body = "".join(updates) or '<div class="sd-upd sd-upd-none">No updates yet.</div>'
+    return (
+        '<div class="sd-tcard">'
+        f'<div class="sd-tcard-head"><b>{html.escape(ticket.id)}</b>{_status_pill(ticket)}</div>'
+        f'<div class="sd-tcard-sum">{html.escape(ticket.summary)}</div>'
+        f'<div class="sd-tcard-facts">{"".join(f for f in facts if f)}</div>'
+        f'<div class="sd-tcard-label">Updates</div>{body}</div>'
+    )
+
+
+_WIDGET_KINDS_LIVE = ("form", "card", "list")
+_TICKET_ID_RE = re.compile(r"\b[A-Z][A-Z0-9]*-\d+\b")
+
+
+def widget_from(data: dict[str, object], key: int) -> dict[str, Any] | None:
+    """The form, card or list a reply carries, to anchor under its chat line."""
+    form = ticket_form_from(data, key)
+    if form is not None:
+        return {"kind": "form", "key": key, "form": form}
+    ticket = ticket_from(data)
+    if ticket is not None:
+        return {"kind": "card", "key": key, "ticket": ticket}
+    choices = choices_from(data)
+    if choices:
+        return {"kind": "list", "key": key, "tickets": choices}
+    return None
+
+
+def active_widget_index(messages: list[dict[str, Any]]) -> int | None:
+    """The message whose widget is interactive: the newest one with a form, card or list."""
+    for i in range(len(messages) - 1, -1, -1):
+        widget = messages[i].get("widget")
+        if widget is not None and widget["kind"] in _WIDGET_KINDS_LIVE:
+            return i
+    return None
+
+
+def submitted_widget(
+    form: TicketForm, fields: dict[str, object], action: str, data: dict[str, object]
+) -> dict[str, Any]:
+    """What a submitted ticket form collapses to: what was sent, and what came of it."""
+    if action == "create":
+        found = _TICKET_ID_RE.search(cast("str", data.get("reply", "")))
+        outcome = f"Created {found.group(0)}" if found else "Submitted"
+    else:
+        outcome = "Cancelled"
+    return {
+        "kind": "done",
+        "summary": str(fields.get("summary") or form.draft.summary),
+        "category": fields.get("category"),
+        "priority": fields.get("priority"),
+        "outcome": outcome,
+    }
+
+
+def widget_snapshot_html(widget: dict[str, Any]) -> str:
+    """A read-only form, card or list: earlier ones in the chat, kept for the record."""
+    kind = widget["kind"]
+    if kind == "card":
+        return f'<div class="sd-snap">{ticket_card_html(widget["ticket"])}</div>'
+    if kind == "list":
+        rows = "".join(ticket_row_html(t) for t in widget["tickets"])
+        return f'<div class="sd-snap sd-snap-list">{rows}</div>'
+    if kind == "form":
+        draft = widget["form"].draft
+        return (
+            f'<div class="sd-snap"><b>Support ticket draft</b> · {html.escape(draft.summary)}</div>'
+        )
+    facts = " · ".join(str(v) for v in (widget.get("category"), widget.get("priority")) if v)
+    return (
+        f'<div class="sd-snap"><b>Support ticket</b> · {html.escape(widget["summary"])}'
+        + (f" · {html.escape(facts)}" if facts else "")
+        + f' <span class="sd-snap-out">{html.escape(widget["outcome"])}</span></div>'
+    )
 
 
 def friendly_error(exc: Exception) -> str:
@@ -250,9 +591,43 @@ def _describe(event: TraceEvent) -> TraceStep:
     if event.component == "assistant_model" and event.action == "classify":
         name, routing = "Intent classifier", True
         detail = f"Classified as {_detail_value(d, 'intent') or 'unknown'}"
+    elif event.component == "assistant_model" and event.action == "draft":
+        name, routing = "Ticket drafter", False
+        if "fallback=plain" in d:
+            detail = "Unavailable: using your message as the draft"
+        else:
+            category, priority = _detail_value(d, "category"), _detail_value(d, "priority")
+            parts = ["Wrote the summary and description"]
+            if category and category != "-":
+                parts.append(f"{category} issue")
+            if priority and priority != "-":
+                parts.append(f"{priority} priority")
+            detail = " · ".join(parts)
     elif event.component == "assistant_model":
         name, routing = "Answer model", False
         detail = f"Writes from {_detail_value(d, 'passages')} passage(s), cites sources"
+    elif event.component == "cache":
+        name, routing = "Answer cache", False
+        if event.action == "hit":
+            what = "answer" if _detail_value(d, "answered") != "no" else "refusal"
+            stored = _detail_value(d, "stored") or "earlier"
+            if _detail_value(d, "mode") == "compare":
+                detail = (
+                    f"Reused the {what} saved at {stored} · "
+                    "searched only for the comparison, no model call"
+                )
+            else:
+                detail = f"Reused the {what} saved at {stored} · no search, no model call"
+        elif event.action == "skip":
+            detail = _CACHE_SKIPPED.get(
+                _detail_value(d, "reason") or "", "Not used for this question: searching afresh"
+            )
+        else:
+            detail = (
+                "Saved: Hybrid and Compare reuse this answer next time"
+                if _detail_value(d, "mode") in ("hybrid", "compare")
+                else "Saved: the same question is answered instantly next time"
+            )
     elif event.component == "knowledge_base":
         mode = _detail_value(d, "mode")
         name = {
@@ -316,7 +691,8 @@ def _bm25_step(event: TraceEvent) -> TraceStep | None:
             if down == "1"
             else f"{verb} {down} (most: {_bm25_move(drop, '')})"
         )
-    return TraceStep("BM25 keyword match", " · ".join(moves) or "Kept the dense order")
+    # Reciprocal Rank Fusion: score = 1/(60 + dense rank) + 1/(60 + BM25 rank).
+    return TraceStep("BM25 + RRF fusion", " · ".join(moves) or "Kept the dense order")
 
 
 def _compare_step(event: TraceEvent) -> TraceStep | None:
@@ -325,19 +701,30 @@ def _compare_step(event: TraceEvent) -> TraceStep | None:
     dense_top, hybrid_top = _detail_value(d, "dense_top"), _detail_value(d, "hybrid_top")
     if event.component != "knowledge_base" or not event.ok or not dense_top or not hybrid_top:
         return None
-    dense = [doc for doc in dense_top.split(",") if doc != "-"]
-    hybrid = [doc for doc in hybrid_top.split(",") if doc != "-"]
+    # Several passages can come from one document: rank documents, not passages.
+    dense = list(dict.fromkeys(doc for doc in dense_top.split(",") if doc != "-"))
+    hybrid = list(dict.fromkeys(doc for doc in hybrid_top.split(",") if doc != "-"))
     shared = len(set(dense) & set(hybrid))
-    overlap = f"{shared} of {len(set(hybrid))} documents in both"
     if dense[:1] == hybrid[:1]:
-        verdict = f"Same #1: {hybrid[0] if hybrid else 'none'}"
+        headline = f"Both put {hybrid[0] if hybrid else 'nothing'} first"
     else:
-        verdict = f"#1 differs: dense {dense[0] if dense else 'none'} → hybrid {hybrid[0]}"
+        headline = "BM25 changed the top result"
+    rows = []
+    for i in range(max(len(dense), len(hybrid))):
+        d_doc = dense[i] if i < len(dense) else ""
+        h_doc = hybrid[i] if i < len(hybrid) else ""
+        if not h_doc:
+            change = ""
+        elif h_doc not in dense:
+            change = "new"
+        else:
+            moved = dense.index(h_doc) - i
+            change = "same" if moved == 0 else f"up {moved}" if moved > 0 else f"down {-moved}"
+        rows.append(RankRow(i + 1, d_doc, h_doc, change, dense_kept=not d_doc or d_doc in hybrid))
     return TraceStep(
         "Dense vs hybrid",
-        f"{verdict} · {overlap}\n"
-        f"Dense: {', '.join(dict.fromkeys(dense))}\n"
-        f"Hybrid: {', '.join(dict.fromkeys(hybrid))}",
+        f"{headline} · {shared} of {len(hybrid)} documents in both lists",
+        ranking=tuple(rows),
     )
 
 
@@ -351,8 +738,23 @@ def trace_steps(
     While the turn is still running (``final=False``) there is no Reply box yet.
     """
     steps: list[TraceStep] = []
+    commented = ""  # the ticket a comment was just added to, this turn
     for event in trace:
-        steps.append(_describe(event))
+        step = _describe(event)
+        if event.component == "ticketing" and event.ok:
+            words = event.detail.split()
+            if event.action == "comment" and "refused" not in words[:2]:
+                commented = words[0] if words else ""
+                step = TraceStep("Ticketing · comment", step.detail)
+            elif event.action == "list" and commented:
+                # Not a repeat: the ticket is read back so the card shows the new comment.
+                who = _detail_value(event.detail, "on_behalf")
+                step = TraceStep(
+                    "Ticketing · re-read",
+                    f"Read {commented} back so the card shows your comment"
+                    + (f", as {who}" if who else ""),
+                )
+        steps.append(step)
         for extra in (_bm25_step(event), _compare_step(event)):
             if extra is not None:
                 steps.append(extra)
@@ -362,7 +764,7 @@ def trace_steps(
         outcome = "Degraded: try again shortly"
     elif citations:
         outcome = f"Grounded answer · {len(citations)} source(s)"
-    elif any(e.component == "knowledge_base" for e in trace):
+    elif any(e.component in ("knowledge_base", "cache") for e in trace):
         outcome = "Not in the knowledge base: ticket offered"
     else:
         outcome = "Sent to you"
@@ -417,6 +819,7 @@ def header_html(
 
 
 _STEP_DELAY = 0.15  # seconds between live-trace steps appearing, for a new turn
+_UNLOCK_DELAY = 0.8  # seconds to let the last step fade in before the page is redrawn
 _MESSAGE_PREVIEW = 70  # characters of the Employee's message shown in an audit turn header
 
 
@@ -471,10 +874,47 @@ def trace_html(
                 f"{html.escape(step.name)}</div>"
                 f'<div class="sd-detail">{html.escape(step.detail)}</div></div>'
             )
+            if step.ranking:  # full width under its step: two columns of document ids
+                table = _ranking_html(step.ranking)
+                rows.append(f'<div class="sd-rank-wrap{cls}"{delay}>{table}</div>')
         if pending:
             rows.append('<div class="sd-link sd-link-loading"></div>' + _LOADER)
         body = "".join(rows)
-    return f'<div class="sd-card"><div class="sd-label">Live trace</div>{body}</div>'
+    return (
+        '<div class="sd-card sd-trace"><div class="sd-label">Live trace</div>'
+        f'<div class="sd-trace-scroll"><div>{body}</div></div></div>'
+    )
+
+
+_CHANGE_TEXT = {"same": "= same", "new": "★ new"}
+
+
+def _ranking_html(rows: tuple[RankRow, ...]) -> str:
+    """The dense-vs-hybrid table: rank, each search's document, and how the hybrid moved it."""
+    if not rows:
+        return ""
+    head = (
+        '<colgroup><col style="width:22px"><col><col></colgroup>'
+        "<tr><th>#</th><th>Dense alone</th><th>Hybrid: dense + BM25, fused by RRF</th></tr>"
+    )
+    body = []
+    for row in rows:
+        arrows = row.change.replace("up ", "▲ ").replace("down ", "▼ ")
+        change = _CHANGE_TEXT.get(row.change, arrows)
+        kind = row.change.split(" ")[0] or "none"
+        top = ' class="sd-rank-top"' if row.rank == 1 and row.change != "same" else ""
+        gone = "" if row.dense_kept else ' class="sd-rank-gone" title="Not in the hybrid list"'
+        body.append(
+            f"<tr{top}><td>{row.rank}</td><td{gone}>{html.escape(row.dense)}</td>"
+            f'<td>{html.escape(row.hybrid)} <span class="sd-chg sd-chg-{kind}">'
+            f"{html.escape(change)}</span></td></tr>"
+        )
+    legend = (
+        '<div class="sd-rank-note">▲▼ places BM25 moved it vs dense · ★ new: not in dense\'s '
+        "list · <s>struck</s>: dropped by the hybrid · RRF score = 1/(60+dense rank) + "
+        "1/(60+BM25 rank)</div>"
+    )
+    return f'<table class="sd-rank">{head}{"".join(body)}</table>{legend}'
 
 
 def _detail_html(detail: str) -> str:
@@ -528,33 +968,94 @@ _CSS = """
 <style>
 .stApp { background: #f3f2ee; color: #1d1d1b; }
 header[data-testid="stHeader"] { background: transparent; }
-.block-container { padding-top: 1.2rem; max-width: 1500px; }
+/* Fit the window: the header, the toolbar and the chat input take a fixed height and both
+   columns share what is left (--sd-panel-h), so only the panels scroll, never the page. */
+:root { --sd-panel-h: max(320px, calc(100vh - 228px)); }
+.block-container { padding-top: .6rem; padding-bottom: 0; max-width: 1500px; }
+[data-testid="stBottomBlockContainer"] { padding-top: .5rem; padding-bottom: .9rem;
+  max-width: 1500px; }
 .sd-header { display: flex; align-items: center; justify-content: space-between;
-  background: #fbfaf7; border: 1px solid #e6e4de; border-radius: 14px; padding: 14px 24px;
-  margin-bottom: 14px; box-shadow: inset 0 -3px 0 0 #e6e4de; }
-.sd-brand { font-weight: 700; font-size: 1.3rem; color: #1d1d1b; margin-right: 12px; }
+  background: #fbfaf7; border: 1px solid #e6e4de; border-radius: 14px; padding: 8px 20px;
+  box-shadow: inset 0 -3px 0 0 #e6e4de; }
+.sd-brand { font-weight: 700; font-size: 1.15rem; color: #1d1d1b; margin-right: 12px; }
 .sd-date { color: #8a8780; }
-.sd-pill { background: #ecebe6; color: #1d1d1b; border-radius: 999px; padding: 6px 18px;
+.sd-pill { background: #ecebe6; color: #1d1d1b; border-radius: 999px; padding: 4px 16px;
   font-weight: 500; }
 .sd-user { display: flex; align-items: center; gap: 12px; }
-.sd-avatar { width: 42px; height: 42px; border-radius: 50%; background: #1f8a63; color: #fff;
+.sd-avatar { width: 36px; height: 36px; border-radius: 50%; background: #1f8a63; color: #fff;
   display: flex; align-items: center; justify-content: center; font-weight: 600; }
 .sd-name { font-weight: 600; color: #1d1d1b; }
 .sd-role { color: #8a8780; font-size: .85rem; }
 .sd-label { letter-spacing: .1em; font-size: .78rem; color: #8a8780; font-weight: 600;
-  text-transform: uppercase; margin-bottom: 14px; }
-.sd-card { background: #fff; border: 1px solid #e6e4de; border-radius: 14px; padding: 20px 24px;
-  margin-bottom: 14px; }
-.sd-step { display: flex; align-items: center; gap: 24px; }
-.sd-box { flex: 0 0 300px; background: #effaf5; border: 1px solid #bfe3d2; border-radius: 10px;
-  padding: 14px 18px; font-weight: 500; color: #1d1d1b; }
+  text-transform: uppercase; margin-bottom: 10px; }
+.sd-card { background: #fff; border: 1px solid #e6e4de; border-radius: 14px; padding: 14px 20px; }
+/* trace: scrolls inside the card, anchored to the newest step (column-reverse) */
+.sd-trace { display: flex; flex-direction: column; box-sizing: border-box;
+  max-height: calc(var(--sd-panel-h) * .62); }
+.sd-trace-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex;
+  flex-direction: column-reverse; scrollbar-width: thin; }
+.sd-trace-scroll > div { margin-bottom: auto; }  /* top-aligned when it fits */
+.sd-step { display: flex; align-items: center; gap: 18px; }
+.sd-box { flex: 0 0 210px; background: #effaf5; border: 1px solid #bfe3d2; border-radius: 9px;
+  padding: 6px 14px; font-weight: 500; color: #1d1d1b; font-size: .93rem; }
 .sd-box.sd-routing { border-style: dashed; }
 .sd-box.sd-fail { background: #fdf1ef; border-color: #eab6ad; }
 .sd-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
   background: #1f8a63; margin-right: 12px; vertical-align: middle; }
 .sd-fail .sd-dot { background: #c8553d; }
-.sd-detail { color: #1f7a58; white-space: pre-line; }
-.sd-link { width: 1px; height: 16px; background: #cfcdc6; margin-left: 150px; }
+.sd-detail { color: #1f7a58; white-space: pre-line; font-size: .93rem; line-height: 1.35; }
+.st-key-chat_panel [data-testid="stChatMessageContent"]:has([data-testid="stForm"]),
+.st-key-chat_panel [data-testid="stChatMessageContent"]:has([class*="st-key-list_"]) {
+  width: 85%; }
+.sd-snap { border: 1px solid #e3e0d8; border-radius: 10px; padding: 10px 14px;
+  background: #fbfaf7; font-size: .9rem; color: #1d1d1b; }
+.sd-snap-list .sd-trow { padding: 3px 0; }
+.sd-snap-out { margin-left: 6px; color: #1f7a58; font-weight: 600; }
+.st-key-chat_panel [data-testid="stChatMessageContent"]:has(.sd-snap) { width: 85%; }
+.sd-outage { display: inline-block; background: #fdecea; color: #b42318;
+  border: 1px solid #f4c7c3; border-radius: 999px; padding: 3px 12px; font-size: .85rem;
+  font-weight: 600; white-space: nowrap; }
+[data-testid="stPopoverBody"]:has(.st-key-tools_panel) { width: min(460px, 90vw); }
+.sd-st { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: .74rem;
+  font-weight: 600; margin-left: 6px; vertical-align: 1px; }
+.sd-st-open { background: #e4eefb; color: #2459a8; }
+.sd-st-progress { background: #fff1d6; color: #8a5a00; }
+.sd-st-resolved { background: #dcf2e6; color: #1f7a58; }
+.sd-st-closed { background: #ecebe7; color: #6b6963; }
+.sd-trow { font-size: .92rem; color: #1d1d1b; }
+.sd-trow span:last-child { margin-left: 6px; }
+.sd-tcard { color: #1d1d1b; }
+.sd-tcard-head { font-size: 1rem; }
+.sd-tcard-sum { margin: 4px 0 6px; font-size: .95rem; }
+.sd-tcard-facts { display: flex; gap: 14px; font-size: .84rem; color: #4a4843; flex-wrap: wrap; }
+.sd-tcard-facts i { font-style: normal; color: #8a8780; margin-right: 3px; }
+.sd-tcard-label { margin: 10px 0 4px; font-size: .72rem; letter-spacing: .06em;
+  text-transform: uppercase; color: #8a8780; }
+.sd-upd { font-size: .88rem; padding: 6px 10px; border-radius: 8px; background: #f6f5f1;
+  margin-bottom: 4px; }
+.sd-upd-me { background: #eef4ff; }
+.sd-upd-none { color: #8a8780; font-style: italic; }
+.sd-rank-wrap { margin: 6px 0 2px 0; padding: 8px 12px; background: #fbfaf7;
+  border: 1px solid #ece9e1; border-radius: 10px; }
+.sd-rank { border-collapse: collapse; width: 100%; table-layout: fixed; font-size: .8rem;
+  color: #2b2a27; }
+.sd-rank th { text-align: left; font-weight: 600; color: #8a8780; font-size: .72rem;
+  text-transform: uppercase; letter-spacing: .04em; padding: 2px 10px 3px 0;
+  border-bottom: 1px solid #e3e0d8; }
+.sd-rank td { padding: 3px 10px 3px 0; border-bottom: 1px solid #f0ede6; vertical-align: top;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; overflow-wrap: anywhere; }
+.sd-rank tr:last-child td { border-bottom: 0; }
+.sd-rank td:first-child, .sd-rank th:first-child { color: #8a8780; padding-right: 8px; }
+.sd-rank tr.sd-rank-top td { background: #fff4e5; }
+.sd-rank td.sd-rank-gone { color: #a9a69e; text-decoration: line-through; }
+.sd-chg { font-family: "Source Sans Pro", sans-serif; font-weight: 600; font-size: .76rem;
+  white-space: nowrap; }
+.sd-chg-up { color: #1f7a58; }
+.sd-chg-down { color: #b4532a; }
+.sd-chg-new { color: #6a4bb5; }
+.sd-chg-same { color: #8a8780; font-weight: 400; }
+.sd-rank-note { color: #8a8780; font-size: .74rem; margin-top: 4px; }
+.sd-link { width: 1px; height: 8px; background: #cfcdc6; margin-left: 105px; }
 .sd-empty { color: #8a8780; }
 /* live trace: steps arrive one after another for a new turn */
 @keyframes sd-fade-up { from { opacity: 0; transform: translateY(8px); }
@@ -566,7 +1067,7 @@ header[data-testid="stHeader"] { background: transparent; }
 @keyframes sd-bounce { 0%, 80%, 100% { opacity: .25; transform: translateY(0); }
   40% { opacity: 1; transform: translateY(-3px); } }
 .sd-loading { display: flex; align-items: center; gap: 10px; color: #8a8780;
-  padding: 10px 18px; animation: sd-fade-up .3s ease-out; }
+  padding: 6px 14px; animation: sd-fade-up .3s ease-out; }
 .sd-dots { display: inline-flex; gap: 4px; }
 .sd-dots i { width: 6px; height: 6px; border-radius: 50%; background: #1f8a63;
   animation: sd-bounce 1.2s ease-in-out infinite; }
@@ -576,13 +1077,14 @@ header[data-testid="stHeader"] { background: transparent; }
 .sd-box { transition: box-shadow .2s ease, transform .2s ease; }
 .sd-box:hover { box-shadow: 0 2px 10px rgba(31, 138, 99, .15); transform: translateX(2px); }
 /* audit log: scrolls inside the card, newest turn first */
-.sd-audit { background: #1d1d1b; border-radius: 14px; padding: 20px 24px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .85rem; }
+.sd-audit { background: #1d1d1b; border-radius: 14px; padding: 14px 20px; height: 100%;
+  box-sizing: border-box; display: flex; flex-direction: column;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; }
 .sd-label-dark { color: #a3a199; font-family: inherit; margin-bottom: 0; }
 .sd-audit-head { display: flex; justify-content: space-between; align-items: baseline;
-  margin-bottom: 12px; }
+  margin-bottom: 8px; }
 .sd-audit-count { color: #7d7b75; font-size: .78rem; }
-.sd-audit-scroll { max-height: 280px; overflow-y: auto; padding-right: 8px;
+.sd-audit-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 8px;
   scrollbar-width: thin; scrollbar-color: #4a4944 transparent; }
 .sd-audit-scroll::-webkit-scrollbar { width: 6px; }
 .sd-audit-scroll::-webkit-scrollbar-thumb { background: #4a4944; border-radius: 3px; }
@@ -605,6 +1107,7 @@ header[data-testid="stHeader"] { background: transparent; }
 .sd-c-model { background: #35304a; color: #c6bdf0; }
 .sd-c-kb { background: #3a3424; color: #e8d39a; }
 .sd-c-tickets { background: #24343f; color: #a3cde8; }
+.sd-c-cache { background: #3d2a33; color: #f0b8cf; }
 .sd-audit-fail, .sd-audit-fail .sd-k { color: #f0a493; }
 .sd-audit-empty { color: #7d7b75; }
 @media (prefers-reduced-motion: reduce) {
@@ -614,6 +1117,26 @@ header[data-testid="stHeader"] { background: transparent; }
   .sd-dots i { opacity: .7; }
 }
 .st-key-chat_panel { background: #fff; border-radius: 14px; }
+/* Streamlit sizes a container through the wrapper around it, so the height goes there. */
+[data-testid="stLayoutWrapper"]:has(> .st-key-chat_panel),
+[data-testid="stLayoutWrapper"]:has(> .st-key-side_panel) {
+  height: var(--sd-panel-h) !important; flex: 0 0 var(--sd-panel-h) !important; }
+/* right column: the trace takes the height it needs (up to 60%), the audit log the rest */
+.st-key-side_panel { flex-wrap: nowrap; }
+.st-key-side_panel > div:first-child { flex: 0 0 auto; }
+.st-key-side_panel > div:last-child { flex: 1 1 0; min-height: 110px; }
+.st-key-side_panel > div:last-child [data-testid="stHtml"],
+.st-key-side_panel > div:last-child [data-testid="stHtml"] > div { height: 100%; }
+/* toolbar row under the header */
+.st-key-toolbar { align-items: center; gap: 14px; }
+.st-key-toolbar [data-testid="stCaptionContainer"] { margin: 0; }
+.sd-toolbar-label { color: #8a8780; font-size: .85rem; white-space: nowrap; }
+/* "Try these" panel: wide enough for a prompt and its note on two lines */
+[data-testid="stPopoverBody"]:has(.st-key-demo_panel) { width: min(620px, 90vw); }
+.st-key-demo_panel [data-testid="stButton"] button,
+.st-key-demo_panel [data-testid="stButton"] button * { justify-content: flex-start;
+  text-align: left; }
+.st-key-demo_panel [data-testid="stCaptionContainer"] { margin-top: -6px; }
 [data-testid="stAppDeployButton"] { display: none; }
 .st-key-chat_panel [data-testid="stChatMessage"] { background: transparent; padding: 4px 0;
   display: flex; justify-content: flex-start; }
@@ -638,9 +1161,32 @@ header[data-testid="stHeader"] { background: transparent; }
 _SEARCH_MODES = {
     "dense": ("Dense", "Meaning only: finds passages that say the same thing in other words."),
     "bm25": ("BM25", "Keywords only: finds passages that use the same words."),
-    "hybrid": ("Hybrid", "Both, fused (the default): meaning and keywords together."),
+    "hybrid": ("Hybrid", "Both, fused by RRF (the default): meaning and keywords together."),
     "compare": ("Compare", "Answers with hybrid, and shows dense alone's ranking beside it."),
 }
+
+
+def demo_caption(prompt: DemoPrompt) -> str:
+    """The line under a demo prompt in the panel: the mode it switches to, then what to expect."""
+    mode = f"Switches to {_SEARCH_MODES[prompt.mode][0]}" if prompt.mode else "Any mode"
+    return f"**{mode}** · {prompt.note}"
+
+
+def demo_toast(prompt: DemoPrompt) -> str:
+    """The note shown when a demo prompt is sent."""
+    if prompt.mode:
+        return f"Sent with {_SEARCH_MODES[prompt.mode][0]} search. {prompt.note}"
+    return f"Sent. {prompt.note}"
+
+
+@cache
+def _demo_groups() -> list[DemoGroup]:
+    """The demo prompts, read once; none (so no panel) if the file is missing or malformed."""
+    try:
+        return load_demo_prompts()
+    except DemoPromptsError as exc:
+        _log.warning("No demo prompts: %s", exc)
+        return []
 
 
 def run() -> None:
@@ -662,18 +1208,114 @@ def run() -> None:
     state.setdefault("steps", [])
     state.setdefault("audit", [])  # list[AuditTurn]
 
-    header_slot = st.empty()
-    left, right = st.columns([1, 1.05], gap="medium")
-    with right:
+    def clear_answer_cache() -> None:
+        """Demo tools: empty the shared answer cache, and say so in the trace."""
+        pressed = TraceStep("Demo tools", "Clear answer cache pressed")
+        try:
+            cleared = post_clear_cache(api_url())
+        except httpx.HTTPError as exc:
+            _log.warning("Clearing the answer cache failed: %r", exc)
+            st.toast(friendly_error(exc), icon=":material/error:")
+            state.steps = [pressed, TraceStep("Answer cache", "Couldn't clear it", ok=False)]
+            return
+        noun = "answer" if cleared == 1 else "answers"
+        st.toast(f"Cleared {cleared} saved {noun}", icon=":material/delete_sweep:")
+        state.steps = [
+            pressed,
+            TraceStep(
+                "Answer cache",
+                f"Cleared {cleared} saved {noun}: every question is searched and answered afresh",
+            ),
+        ]
+
+    def queue_demo(prompt: DemoPrompt) -> None:
+        """A demo prompt was clicked: switch the search mode, and send it on this rerun."""
+        if prompt.mode:
+            state.search_mode = prompt.mode
+        state.queued_demo = prompt
+        # A popover under a new key starts closed: the panel shuts so the reply is in view.
+        state.demo_round = state.get("demo_round", 0) + 1
+
+    def draw_toolbar(busy: bool) -> str:
+        """The demo prompts and the search-mode switch; returns the chosen mode. ``busy``
+        (a message is being sent this run) locks both, since changing either reruns the page
+        and would cut the streaming reply off."""
+        if groups := _demo_groups():
+            with (
+                st.popover(
+                    "Try these",
+                    icon=":material/lightbulb:",
+                    key=f"demo_popover_{state.get('demo_round', 0)}",
+                    disabled=busy,
+                ),
+                st.container(height=460, key="demo_panel", gap="small"),
+            ):
+                for g, group in enumerate(groups):
+                    st.markdown(f"**{group.title}**")
+                    st.caption(group.blurb)
+                    for i, demo in enumerate(group.prompts):
+                        st.button(
+                            demo.text,
+                            key=f"demo-{g}-{i}",
+                            on_click=queue_demo,
+                            args=(demo,),
+                            width="stretch",
+                        )
+                        st.caption(demo_caption(demo))
+        with (
+            st.popover("Demo tools", icon=":material/science:", disabled=busy),
+            st.container(key="tools_panel", gap="small"),
+        ):
+            st.markdown("**Answer cache**")
+            st.caption(
+                "Repeat questions are answered from a cache shared by every session. Clear it "
+                "to show a fresh search and answer."
+            )
+            st.button(
+                "Clear answer cache",
+                icon=":material/delete_sweep:",
+                key="clear_cache",
+                on_click=clear_answer_cache,
+            )
+            st.markdown("**Simulate an outage**")
+            st.caption(
+                "Makes one service fail for your own turns only, to show graceful "
+                "degradation. Other sessions are unaffected."
+            )
+            st.radio(
+                "Simulate an outage",
+                options=list(OUTAGES),
+                format_func=lambda key: OUTAGES[key][0],
+                captions=[note for _, note in OUTAGES.values()],
+                key="outage",
+                label_visibility="collapsed",
+            )
+        st.html('<span class="sd-toolbar-label">Knowledge-base search</span>', width="content")
         chosen = st.segmented_control(
             "Knowledge-base search",
             options=list(_SEARCH_MODES),
             format_func=lambda mode: _SEARCH_MODES[mode][0],
             default="hybrid",
             key="search_mode",
+            label_visibility="collapsed",
+            disabled=busy,
         )
-        search_mode = chosen or "hybrid"  # clicking the selected option clears it
-        st.caption(_SEARCH_MODES[search_mode][1])
+        mode = chosen or "hybrid"  # clicking the selected option clears it
+        st.caption(_SEARCH_MODES[mode][1])
+        drill = outage_choice(state.get("outage"))
+        if drill is not None:
+            st.html(
+                f'<span class="sd-outage">Simulated outage: {html.escape(OUTAGES[drill][0])}'
+                "</span>",
+                width="content",
+            )
+        return mode
+
+    header_slot = st.empty()
+    # Drawn further down, once we know whether a message is being sent this run.
+    toolbar = st.container(horizontal=True, vertical_alignment="center", key="toolbar")
+    left, right = st.columns([1, 1.05], gap="medium")
+    with right, st.container(key="side_panel", gap="small"):
         trace_slot = st.empty()
         audit_slot = st.empty()
 
@@ -684,17 +1326,286 @@ def run() -> None:
 
     render()  # current state at once, so nothing looks stale while a turn is processed
 
+    def next_key() -> int:
+        state.ui_round = state.get("ui_round", 0) + 1
+        return int(state.ui_round)
+
+    def draw_ticket_form(form: TicketForm, k: str) -> tuple[str, dict[str, object]] | None:
+        """The drafted ticket as an editable form; returns the action and fields on submit."""
+        draft = form.draft
+        categories = [_NOT_SET, *(c.value for c in Category)]
+        priorities = [_NOT_SET, *(p.value for p in Priority)]
+        category = draft.category.value if draft.category else None
+        priority = draft.priority.value if draft.priority else None
+        with st.form(key=f"{k}_form", border=True):
+            st.markdown("**Support ticket** · review and edit")
+            st.text_input("Your email", value=str(draft.email), disabled=True, key=f"{k}_email")
+            summary = st.text_input(
+                "Summary (one line)", value=draft.summary, max_chars=120, key=f"{k}_summary"
+            )
+            description = st.text_area(
+                "Description (add any details)",
+                value=draft.description,
+                height=120,
+                key=f"{k}_description",
+            )
+            col_c, col_p = st.columns(2)
+            with col_c:
+                chosen_c = st.selectbox(
+                    "Category",
+                    categories,
+                    index=categories.index(category or _NOT_SET),
+                    key=f"{k}_category",
+                )
+                st.caption(suggestion_caption("category", category, form.reasons))
+            with col_p:
+                chosen_p = st.selectbox(
+                    "Priority",
+                    priorities,
+                    index=priorities.index(priority or _NOT_SET),
+                    key=f"{k}_priority",
+                )
+                st.caption(suggestion_caption("priority", priority, form.reasons))
+            create_col, cancel_col = st.columns([1, 1])
+            with create_col:
+                create = st.form_submit_button(
+                    "Create ticket", type="primary", icon=":material/confirmation_number:"
+                )
+            with cancel_col:
+                cancel = st.form_submit_button("Cancel")
+        if create:
+            return "create", form_fields(summary, description, chosen_c, chosen_p)
+        if cancel:
+            return "cancel", {}
+        return None
+
+    def draw_ticket_card(ticket: Ticket, k: str) -> tuple[str, str] | None:
+        """One ticket's live status and updates, with a box to comment; returns the action."""
+        with st.container(border=True, key=f"{k}_box"):
+            st.html(ticket_card_html(ticket))
+            with st.form(key=f"{k}_form", border=False, clear_on_submit=True):
+                text = st.text_area(
+                    "Add a comment for the support team",
+                    placeholder="e.g. It also happens on my second monitor.",
+                    height=80,
+                    key=f"{k}_comment",
+                )
+                post_col, refresh_col = st.columns([1, 1])
+                with post_col:
+                    post = st.form_submit_button(
+                        "Post comment", type="primary", icon=":material/send:"
+                    )
+                with refresh_col:
+                    refresh = st.form_submit_button("Refresh status", icon=":material/refresh:")
+        if post:
+            return ("comment", text.strip()) if text.strip() else ("empty", "")
+        if refresh:
+            return "view", ""
+        return None
+
+    def draw_ticket_list(tickets: list[Ticket], k: str) -> str | None:
+        """The employee's tickets, each with an Open button; returns the id clicked."""
+        clicked = None
+        with st.container(border=True, key=k):
+            for t in tickets:
+                row_text, row_button = st.columns([5, 1], vertical_alignment="center")
+                with row_text:
+                    st.html(ticket_row_html(t))
+                with row_button:
+                    if st.button("Open", key=f"{k}_{t.id}"):
+                        clicked = t.id
+        return clicked
+
+    def draw_widget(widget: dict[str, Any], live: bool) -> tuple[str, object] | None:
+        """A message's form, card or list: interactive only on the newest one."""
+        kind, key = widget["kind"], widget.get("key", 0)
+        if not live:
+            st.html(widget_snapshot_html(widget))
+            return None
+        if kind == "form":
+            got = draw_ticket_form(widget["form"], f"ticket_{key}")
+            return None if got is None else ("form", got)
+        if kind == "card":
+            card_got = draw_ticket_card(widget["ticket"], f"card_{key}")
+            return None if card_got is None else ("card", card_got)
+        if kind == "list":
+            opened = draw_ticket_list(widget["tickets"], f"list_{key}")
+            return None if opened is None else ("list", opened)
+        st.html(widget_snapshot_html(widget))
+        return None
+
+    active = active_widget_index(state.messages)
+    action: tuple[str, object] | None = None
     with left:
         chat = st.container(border=True, height=640, key="chat_panel")
         chat.html('<div class="sd-label">SmartDesk chat</div>')
-        for turn in state.messages:
+        for i, turn in enumerate(state.messages):
             with chat.chat_message(turn["role"]):
                 st.markdown(as_markdown(turn["text"]))
                 if turn["citations"]:
                     with st.expander("Sources"):
                         st.markdown(citations_markdown(turn["citations"]))
+                widget = turn.get("widget")
+                if widget is not None:
+                    got = draw_widget(widget, live=i == active)
+                    if got is not None:
+                        action = got
+
+    def finish_action(
+        said: str | None,
+        first: TraceStep,
+        call: Callable[[], dict[str, object]],
+        apply: Callable[[dict[str, object]], str | None],
+    ) -> None:
+        """Run a form or button action and show its result on the lines below.
+
+        ``apply`` updates the anchored widget in place and returns the chat text to add
+        (None adds no line, e.g. a refresh). ``said`` is the employee's line (None: none).
+        """
+        if said is not None:
+            state.messages.append({"role": "user", "text": said, "citations": []})
+        sent_at = datetime.now()
+        try:
+            with st.spinner("Working…"):
+                data = call()
+        except httpx.HTTPError as exc:
+            _log.warning("Ticket action failed: %r", exc)
+            stale = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
+                404,
+                409,
+            )
+            text = (
+                "That's no longer waiting (it was already done, cancelled, or the session "
+                "restarted). Ask again to start over."
+                if stale
+                else friendly_error(exc)
+            )
+            if stale and active is not None:
+                state.messages[active]["widget"] = None
+            state.messages.append({"role": "assistant", "text": text, "citations": []})
+            state.steps = [first, TraceStep("Reply", "Didn't finish: see the chat", ok=False)]
+        else:
+            parsed = [parse_event(e) for e in cast("list[object]", data.get("trace", []))]
+            trace = [e for e in parsed if e is not None]
+            line = apply(data)
+            if line is not None:
+                state.messages.append({"role": "assistant", "text": line, "citations": []})
+            state.route = cast("str | None", data.get("route"))
+            state.turn_at = datetime.now()
+            state.steps = [first, *trace_steps(trace, [])]
+            if trace:
+                state.audit = [*state.audit, AuditTurn(sent_at, said or first.detail, trace)]
+        st.rerun()
+
+    def new_line(data: dict[str, object]) -> str | None:
+        """Add the reply as a new line, with any form, card or list it carries."""
+        widget = widget_from(data, next_key())
+        state.messages.append(
+            {
+                "role": "assistant",
+                "text": widget_intro(data, cast("str", data["reply"])),
+                "citations": [],
+                "widget": widget,
+            }
+        )
+        return None
+
+    session = state.session_id
+    anchored = state.messages[active] if active is not None else None
+    drill = outage_choice(state.get("outage"))
+    if action is not None and anchored is not None and session:
+        kind, payload = action
+        w = anchored["widget"]
+        if kind == "form":
+            form_action, fields = cast("tuple[str, dict[str, object]]", payload)
+            if form_action == "create" and not (fields["summary"] and fields["description"]):
+                st.toast("Please fill in the summary and description.", icon=":material/warning:")
+            else:
+
+                def apply_form(data: dict[str, object]) -> str | None:
+                    if data.get("ticket_draft") is not None:  # e.g. Jira was down: keep editing
+                        anchored["widget"] = widget_from(data, next_key())
+                        return cast("str", data["reply"])
+                    anchored["widget"] = submitted_widget(w["form"], fields, form_action, data)
+                    return cast("str", data["reply"])
+
+                finish_action(
+                    f"Create ticket: {fields['summary']}"
+                    if form_action == "create"
+                    else "Cancel the ticket",
+                    TraceStep(
+                        "Ticket form",
+                        "Create ticket pressed" if form_action == "create" else "Cancel pressed",
+                    ),
+                    lambda: post_ticket_form(
+                        api_url(),
+                        session,
+                        form_action,
+                        fields if form_action == "create" else None,
+                        outage=drill,
+                    ),
+                    apply_form,
+                )
+        elif kind == "card":
+            card_action, text = cast("tuple[str, str]", payload)
+            ticket: Ticket = w["ticket"]
+
+            def apply_card(data: dict[str, object]) -> str | None:
+                fresh = ticket_from(data)
+                if fresh is not None and fresh.id == ticket.id:
+                    w["ticket"] = fresh  # the card updates in place
+                return cast("str", data["reply"]) if card_action == "comment" else None
+
+            if card_action == "empty":
+                st.toast("Type a comment first.", icon=":material/warning:")
+            elif card_action == "comment":
+                finish_action(
+                    f"Comment on {ticket.id}: {text}",
+                    TraceStep("Ticket card", f"Post comment pressed on {ticket.id}"),
+                    lambda: post_ticket_action(
+                        api_url(),
+                        "comment",
+                        {
+                            "session_id": session,
+                            "ticket_id": ticket.id,
+                            "text": text,
+                            "simulate_outage": drill,
+                        },
+                    ),
+                    apply_card,
+                )
+            else:
+                st.toast(f"Refreshed {ticket.id}", icon=":material/refresh:")
+                finish_action(
+                    None,
+                    TraceStep("Ticket card", f"Refresh status pressed on {ticket.id}"),
+                    lambda: post_ticket_action(
+                        api_url(),
+                        "view",
+                        {"session_id": session, "ticket_id": ticket.id, "simulate_outage": drill},
+                    ),
+                    apply_card,
+                )
+        elif kind == "list":
+            opened = cast("str", payload)
+            finish_action(
+                f"Open {opened}",
+                TraceStep("Ticket list", f"Open pressed on {opened}"),
+                lambda: post_ticket_action(
+                    api_url(),
+                    "view",
+                    {"session_id": session, "ticket_id": opened, "simulate_outage": drill},
+                ),
+                new_line,
+            )
 
     prompt = st.chat_input("Ask a question, describe an issue, or check your tickets…")
+    queued = state.pop("queued_demo", None)
+    if not prompt and queued is not None:
+        prompt = queued.text
+        st.toast(demo_toast(queued), icon=":material/lightbulb:")
+    with toolbar:
+        search_mode = draw_toolbar(busy=bool(prompt))
     if prompt:
         state.messages.append({"role": "user", "text": prompt, "citations": []})
         with chat.chat_message("user"):
@@ -718,7 +1629,12 @@ def run() -> None:
             working.markdown("_Working…_")
             try:
                 data, restarted = send_turn(
-                    api_url(), prompt, state.session_id, on_event, search_mode=search_mode
+                    api_url(),
+                    prompt,
+                    state.session_id,
+                    on_event,
+                    search_mode=search_mode,
+                    outage=outage_choice(state.get("outage")),
                 )
             except (httpx.HTTPError, StreamError) as exc:
                 _log.warning("SmartDesk turn failed: %r", exc)  # details for the operator
@@ -737,18 +1653,22 @@ def run() -> None:
                     Citation.model_validate(c)
                     for c in cast("list[object]", data.get("citations", []))
                 ]
-                trace = [
-                    TraceEvent.model_validate(e)
-                    for e in cast("list[object]", data.get("trace", []))
-                ]
-                reply = cast("str", data["reply"])
+                parsed = [parse_event(e) for e in cast("list[object]", data.get("trace", []))]
+                trace = [e for e in parsed if e is not None]
+                widget = widget_from(data, next_key())
+                reply = widget_intro(data, cast("str", data["reply"]))
+                note = cache_note(trace)
+                if note:
+                    reply = f"{reply}\n\n{note}"
                 if restarted:
                     reply = f"{reply}\n\n{_SESSION_RESTARTED}"
                 working.markdown(as_markdown(reply))
                 if citations:
                     with st.expander("Sources"):
                         st.markdown(citations_markdown(citations))
-                state.messages.append({"role": "assistant", "text": reply, "citations": citations})
+                state.messages.append(
+                    {"role": "assistant", "text": reply, "citations": citations, "widget": widget}
+                )
                 state.email = cast("str | None", data.get("email"))
                 state.route = cast("str | None", data.get("route"))
                 state.turn_at = datetime.now()
@@ -756,6 +1676,9 @@ def run() -> None:
                 if trace:
                     state.audit = [*state.audit, AuditTurn(sent_at, prompt, trace)]
                 render(animate_from=shown)  # the steps already shown stay; the Reply fades in
+        # Redraw once the turn is over, so the toolbar locked for it unlocks again.
+        time.sleep(_UNLOCK_DELAY)
+        st.rerun()
 
 
 if __name__ == "__main__":

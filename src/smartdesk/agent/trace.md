@@ -8,8 +8,10 @@ Records what the agent did on one turn — the route it chose and every backend 
 ## Public interface (the seam)
 
 - `TraceEvent` — one step: `at`, `component` (`router`, `assistant_model`, `knowledge_base`,
-  `ticketing`), `action` (`route`, `classify`, `search`, `generate`, `create`, `list`,
-  `comment`), a short `detail`, and `ok` (false when the backend was unavailable).
+  `ticketing`, `cache`), `action` (`route`, `classify`, `search`, `generate`, `create`, `list`,
+  `comment`, `hit`, `store`, `skip`), a short `detail`, and `ok` (false when the backend was
+  unavailable). A cache `hit` records when the answer was stored, the search mode and whether
+  it was an answer or a refusal; a `skip` records why the cache can't be used (`email`); a miss records nothing, since the search and store that follow show.
 - `TraceRecorder(clock=datetime.now)` — collects a turn's events; `drain()` returns and
   resets them; `listen(listener)` hands each event to `listener` the moment it is recorded.
 - A knowledge-base search's detail carries `mode=` (dense, bm25, hybrid or compare); hybrid

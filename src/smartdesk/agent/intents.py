@@ -62,7 +62,8 @@ class OpenAIIntentClassifier:
                     {"role": "system", "content": INTENT_SYSTEM_PROMPT},
                     {"role": "user", "content": _with_history(message, history)},
                 ],
-            )
+            ),
+            part="classifier",
         )
         reply = (response.choices[0].message.content or "").strip().lower()
         return _LABELS.get(reply, Intent.OUT_OF_SCOPE)

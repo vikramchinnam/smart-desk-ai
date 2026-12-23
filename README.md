@@ -39,6 +39,7 @@ flowchart TB
     GRAPH -->|status / select| ST["status<br/>reporter-scoped read"]
     GRAPH --> CLASS["OpenAI intent classifier"]
 
+    ANS --> CACHE[("AnswerCache<br/>shared by all sessions")]
     ANS --> RET["SwitchableRetriever (per session)<br/>dense · BM25 · hybrid RRF (default) · compare"]
     ANS --> LLM["OpenAI answerer"]
     RET --> EMB["OpenAI embeddings"]
@@ -115,6 +116,17 @@ replies "I do not have enough information…" and offers a ticket — it never f
 Grounding is gated twice: a retrieval-score threshold and the model's own self-assessment
 (see [`docs/spec.md`](docs/spec.md) §6–7).
 
+**Answer cache.** In the chat (CLI `chat` and the web console), a repeated knowledge-base
+question is answered from an in-memory cache, skipping the search and the answer model; the
+live trace shows an "Answer cache" step instead ("Reused the answer saved at 16:05 · no
+search, no model call"). Questions match ignoring case, spacing and end punctuation; the
+search mode is part of the key. One cache is shared by every session of the backend, so a
+message containing an email address is never cached. Compare shares Hybrid's answers (it
+answers from the hybrid ranking) but still runs its search, so its dense-vs-hybrid table is
+always fresh and only the answer model is skipped. Entries
+expire after `ANSWER_CACHE_TTL_SECONDS` (default 3600; 0 turns caching off), and restarting
+the backend empties the cache (see [`cache.py`](src/smartdesk/agent/cache.md)).
+
 ## Evaluation
 
 Retrieval quality is measured against a doc-level-labelled gold set
@@ -125,6 +137,7 @@ deliberately unanswerable negatives):
 uv run smartdesk eval retrieval    # Hit@k and MRR per category and overall, at k in {1,3,5,10}
 uv run smartdesk eval threshold    # sweep the escalation threshold T; precision/recall/hallucination
 uv run smartdesk eval generation   # Ragas: faithfulness, relevance, context precision/recall
+uv run smartdesk eval demo-prompts # the console's "Try these" prompts still do what they promise
 ```
 
 `eval retrieval` reports the **dense baseline** — the control every later retrieval change
@@ -157,6 +170,20 @@ uv run smartdesk escalate \
 # shows the draft, then: Create this ticket? [y/N]   (--yes to skip the prompt)
 ```
 
+**In the chat**, the draft fills every field the rubric lists. A ticket drafter (one
+model call, [`drafter.py`](src/smartdesk/agent/drafter.md)) reads the conversation and
+writes a **one-line summary**, a **description that summarises what the employee
+reported**, the **category** (IT or HR) and a **priority** (Low to Critical), each inferred
+value with a one-line reason. The email is the session's. If the drafter is unavailable the
+plain draft (the issue itself) is used, so escalation never breaks.
+
+In the web console the draft appears as a **ticket form** in the chat: the email (fixed to
+the session), an editable summary and description (to add details), and category and
+priority pickers that show what was suggested and why. Pressing **Create ticket** is the
+explicit confirmation; **Cancel** drops it. Replying "yes" or "no" in the chat (or the CLI)
+works too. Both paths go through the same `confirm_and_create` step, and a second click
+can't create a duplicate.
+
 Mandatory fields (email, summary, description) are enforced by the `TicketDraft` model, so
 an incomplete ticket can't be constructed. On confirmation the ticket is created via the
 adapter, its id/link is returned, and the `email → ticket` link is persisted to a local
@@ -180,6 +207,20 @@ Employee's tickets, and a "no tickets found" reply never discloses whether an em
 user from typing a colleague's email; ownership verification (email-OTP / SSO) is a
 documented, deferred limitation — the seam is built so a verification step can be inserted
 before the read path without touching the agent.
+
+**In the web console** a status reply shows as cards, not text. Several tickets come as a
+list (id, a coloured status pill, summary) with an **Open** button on each. One ticket comes
+as a **ticket card**: status, summary, category, priority, an *Open in Jira* link, and the
+updates from the support team (your own comments marked "You"). The card has a box to **add a
+comment for the support team**. Pressing **Post comment** is the confirmation, and the
+comment goes through the same ownership-checked `add_comment` as replying in the chat. The
+card then re-reads the ticket and shows the comment. **Refresh status** re-reads the live
+status. Each form, card or list stays on the chat line it came with: the card updates in
+place, and your comment and SmartDesk's reply follow on the next lines. Only the newest one
+is interactive; earlier ones stay as a read-only record, and a submitted ticket form
+collapses to what was sent and its outcome ("Created SD-14"). Someone else's ticket can't be opened or commented on: the answer is the same as for
+a ticket that doesn't exist. (`POST /chat/ticket/view` and `POST /chat/ticket/comment`;
+`/chat` replies carry `ticket_view` or `ticket_choices`.)
 
 ## Conversation (multi-turn)
 
@@ -210,13 +251,25 @@ The same agent is exposed over a **FastAPI** backend and driven from a **Streaml
 client, so all three flows can be exercised in a browser. The CLI path above remains the
 seam tests and eval drive.
 
-The page is laid out as a console: the chat on the left; on the right a **Live trace** of the
+The page is laid out as a console that fits the window (only the panels scroll): the chat on
+the left; on the right a **Live trace** of the
 last turn (the route chosen, then each backend call: intent classifier, knowledge-base search,
 answer model, ticketing) and a running **Audit log** of every backend call this session, with
 the email each ticketing call ran as. A header shows the current flow and the session's email.
 A **Knowledge-base search** selector above the trace picks how each turn searches: **Dense**
 (meaning only), **BM25** (keywords only), **Hybrid** (both fused, the default) or **Compare**
 (answers with hybrid and adds a trace step listing dense alone's ranking beside the hybrid's).
+
+A **Try these** panel holds ready-made demo prompts grouped by what they show: meaning beats
+keywords (dense answers where BM25 alone refuses), exact words help (hybrid ranks the most
+specific document first), hybrid has a cost (BM25 lifts an unrelated document to #1, yet the
+answer stays right), every mode agrees, deliberate gaps safely refused, and the ticket and
+out-of-scope flows. Clicking one switches the search mode if needed and sends it, with a note
+on what to expect. The prompts live in
+[`src/smartdesk/ui/demo_prompts.json`](src/smartdesk/ui/demo_prompts.json), and
+`smartdesk eval demo-prompts` re-checks every claim against the live index and intent
+classifier (the route each prompt takes, and per search mode whether it is answered or
+refused and which document ranks first, flagging any within 0.03 of the cut-off).
 
 ```bash
 uv run smartdesk serve                                   # FastAPI backend on :8000
@@ -231,6 +284,17 @@ business logic, only a session registry and HTTP schemas:
 - `POST /chat` — `{"message": "...", "session_id": "...", "search_mode": "..."}` → `{"session_id", "reply",
   "citations", "email", "route", "trace"}` (`route` is the flow the turn took; `trace` lists
   its steps, see [`trace.py`](src/smartdesk/agent/trace.py)).
+- `POST /chat/ticket` — `{"session_id", "action": "create" | "cancel", "fields": {"summary",
+  "description", "category", "priority"}}`: create the ticket drafted in this session with
+  the employee's edits (the console's ticket form), or cancel it. The reporter email is
+  always the session's. 409 if no draft is waiting (already created or cancelled). `/chat`
+  replies carry `ticket_draft` and `draft_reasons` whenever a draft awaits confirmation.
+- `POST /chat/ticket/view` — `{"session_id", "ticket_id"}`: open one of the session's own
+  tickets with its live status (the ticket list's Open and the card's Refresh).
+- `POST /chat/ticket/comment` — `{"session_id", "ticket_id", "text"}`: add the employee's
+  comment to one of their own tickets, then return it again (the card's Post comment).
+- `POST /cache/clear` — empty the shared answer cache; returns `{"cleared": n}` (the
+  console's **Demo tools → Clear answer cache**).
 - `POST /chat/stream` — the same request, but the turn streams as newline-delimited JSON: one
   `{"type": "event", "event": …}` line per trace step the moment it happens, then a final
   `{"type": "reply", …}` line with the `/chat` fields. The Streamlit UI uses this to fill in
@@ -287,6 +351,21 @@ External calls fail, so SmartDesk is built to degrade rather than crash (spec §
   or offline trial. It's process-local, so drive it through one long-lived process
   (`smartdesk chat` or `smartdesk serve`); tickets don't persist across separate CLI
   invocations. The default (`jira`) keeps the fail-fast config check for the Jira keys.
+- **Demo it on demand.** In the console, **Demo tools → Simulate an outage** makes one
+  service fail for your own turns only (other sessions are unaffected). A red "Simulated
+  outage" badge shows while it's on. The failure is injected in the resilience wrappers, so
+  what you see is the real handling:
+
+  | Drill | Try | What happens |
+  |---|---|---|
+  | Assistant model | any message | polite "try again shortly"; send it again with the drill off and it works |
+  | Answer model only | a new question, then a cached one | new: polite reply; cached: still answered from the answer cache |
+  | Ticket drafter | report an issue, say yes | the form still appears, from the plain draft (your words, no category or priority) |
+  | Jira | press Create ticket, or check status | polite reply; the form keeps your edits, and Create works once the drill is off |
+
+  The trace marks the failed call red ("Unavailable: replied politely, nothing lost") and
+  the audit log shows it as `…!`. The API takes the same drill as the `simulate_outage`
+  request field.
 - **Never fabricates.** Greetings, small talk, and out-of-scope messages get deterministic
   canned replies (never the model), and the two-gate grounding means a knowledge-base miss
   is an explicit refusal + ticket offer, not an invented answer.
@@ -308,7 +387,8 @@ reports the active model and ticketing backend. `TICKETING_BACKEND` (`jira` | `f
 default `jira`) selects the ticketing adapter; the `JIRA_*` keys are required only for the
 `jira` backend. `RETRIEVER` (`hybrid` | `dense`, default `hybrid`) sets the search mode a new
 session starts in; the console's selector (or `/chat`'s `search_mode`) switches it per turn,
-including to BM25-only and Compare. In hybrid mode the live trace shows a "BM25 keyword
+including to BM25-only and Compare. `ANSWER_CACHE_TTL_SECONDS` (default 3600, 0 turns it
+off) and `ANSWER_CACHE_MAX_ENTRIES` (default 256) control the answer cache. In hybrid mode the live trace shows a "BM25 keyword
 match" step saying what BM25 moved up or down versus dense alone. BM25-only ranks by keywords
 but still scores each passage by its dense similarity, because BM25 scores aren't on the 0–1
 scale the answer/refuse cut-off reads (see

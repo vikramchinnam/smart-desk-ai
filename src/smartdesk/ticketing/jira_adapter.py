@@ -24,7 +24,7 @@ from typing import Any
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from smartdesk.models import Ticket, TicketDraft, TicketStatus
+from smartdesk.models import Category, Priority, Ticket, TicketDraft, TicketStatus
 from smartdesk.resilience import call_jira
 from smartdesk.ticketing.port import employee_reply
 
@@ -42,6 +42,8 @@ _HTTP_TIMEOUT = 10.0
 
 # Our priorities → Jira's stock priority scheme (Highest/High/Medium/Low/Lowest).
 _JIRA_PRIORITY = {"Critical": "Highest"}
+# ...and back, for reading tickets (Lowest has no counterpart of ours: shown as Low).
+_FROM_JIRA_PRIORITY = {"highest": Priority.CRITICAL, "lowest": Priority.LOW}
 
 # Fallback for workflow statuses we don't name (e.g. "To Do", "Waiting for Customer",
 # "Done"): Jira's fixed status categories.
@@ -97,7 +99,7 @@ def search_payload(project_key: str, email: str) -> Json:
     """
     safe = reporter_label(email).replace("\\", "\\\\").replace('"', '\\"')
     jql = f'project = "{project_key}" AND labels = "{safe}" ORDER BY created DESC'
-    return {"jql": jql, "fields": ["summary", "status", "comment", "labels"]}
+    return {"jql": jql, "fields": ["summary", "status", "comment", "labels", "priority"]}
 
 
 def comment_payload(email: str, text: str) -> Json:
@@ -113,6 +115,19 @@ def _status_from_jira(status: Json) -> TicketStatus:
             return candidate
     category = status.get("statusCategory", {}).get("key", "")
     return _STATUS_BY_CATEGORY.get(category, TicketStatus.OPEN)
+
+
+def _category_from_labels(labels: list[str]) -> Category | None:
+    """The IT/HR category recorded as a label at creation, if any."""
+    return next((c for c in Category if c.value in labels), None)
+
+
+def _priority_from_jira(priority: Json | None) -> Priority | None:
+    """Jira's priority name as ours (Highest is Critical), or None if unset or unknown."""
+    name = str((priority or {}).get("name", "")).strip().lower()
+    if name in _FROM_JIRA_PRIORITY:
+        return _FROM_JIRA_PRIORITY[name]
+    return next((p for p in Priority if p.value.lower() == name), None)
 
 
 def _comment_texts(comment_field: Json) -> list[str]:
@@ -203,6 +218,8 @@ class JiraAdapter:
                 status=TicketStatus.OPEN,
                 summary=draft.summary,
                 url=f"{self._base}/browse/{key}",
+                category=draft.category,
+                priority=draft.priority,
             )
 
         ticket = call_jira(_create)
@@ -280,6 +297,8 @@ class JiraAdapter:
             summary=fields.get("summary", ""),
             url=f"{self._base}/browse/{issue['key']}",
             comments=_comment_texts(fields.get("comment", {})),
+            category=_category_from_labels(fields.get("labels", [])),
+            priority=_priority_from_jira(fields.get("priority")),
         )
 
 

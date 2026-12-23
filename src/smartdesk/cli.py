@@ -15,6 +15,7 @@ that exposes that same conversation over HTTP for the Streamlit UI).
 
 import argparse
 import sys
+from pathlib import Path
 
 from smartdesk import __version__
 from smartdesk.agent.answer import (
@@ -26,8 +27,11 @@ from smartdesk.agent.answer import (
 )
 from smartdesk.agent.conversation import Conversation, Reply
 from smartdesk.agent.escalate import confirm_and_create
+from smartdesk.agent.intents import OpenAIIntentClassifier
 from smartdesk.agent.status import lookup_tickets, render_status
 from smartdesk.config import ConfigError, Settings, get_settings
+from smartdesk.eval.demo_prompts import check_demo_prompts, check_routes, format_routes
+from smartdesk.eval.demo_prompts import format_report as format_demo_report
 from smartdesk.eval.generation import (
     GenerationReport,
     RagasEvaluator,
@@ -50,7 +54,14 @@ from smartdesk.retrieval.hybrid import HybridRetriever
 from smartdesk.retrieval.rerank import LexicalReranker, RerankRetriever
 from smartdesk.retrieval.sparse import SparseRetriever
 from smartdesk.ticketing.email_map import EmailTicketMap
-from smartdesk.wiring import build_conversation, build_ticketing
+from smartdesk.ui.demo_prompts import DEFAULT_PATH as _DEFAULT_DEMO_PROMPTS
+from smartdesk.ui.demo_prompts import DemoPromptsError, load_demo_prompts
+from smartdesk.wiring import (
+    build_answer_cache,
+    build_conversation,
+    build_retriever,
+    build_ticketing,
+)
 
 _DEFAULT_KB = "kb"
 _DEFAULT_GOLD = "eval/gold_set.json"
@@ -161,6 +172,15 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print scores without appending a run to the versioned log.",
     )
+    demo = eval_sub.add_parser(
+        "demo-prompts",
+        help="Check the console's demo prompts still do what their notes promise.",
+    )
+    demo.add_argument(
+        "--file",
+        default=str(_DEFAULT_DEMO_PROMPTS),
+        help="Demo-prompts JSON file (default: the one the console uses).",
+    )
     return parser
 
 
@@ -265,7 +285,7 @@ def _status(settings: Settings, email: str) -> int:
 
 def _build_conversation(settings: Settings) -> Conversation:
     """Wire the production adapters into a multi-turn :class:`Conversation`."""
-    return build_conversation(settings)
+    return build_conversation(settings, answer_cache=build_answer_cache(settings))
 
 
 def _chat(settings: Settings) -> int:
@@ -349,6 +369,26 @@ def _eval_threshold(settings: Settings, gold_path: str, retriever_name: str) -> 
     return 0
 
 
+def _eval_demo_prompts(settings: Settings, path: str) -> int:
+    """Route every demo prompt, then search it in each mode it makes a claim about; exit 1
+    if any route or claim fails."""
+    try:
+        groups = load_demo_prompts(Path(path))
+    except DemoPromptsError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
+    index = ChromaIndex.persistent(settings.chroma_path)
+    dense = DenseRetriever(embedder=embedder, index=index)
+    classifier = OpenAIIntentClassifier(settings.openai_api_key, settings.openai_model)
+    routes = check_routes(groups, classifier)
+    checks = check_demo_prompts(groups, build_retriever("hybrid", dense, index.all_chunks()))
+    print(format_routes(routes))
+    print()
+    print(format_demo_report(checks))
+    return 0 if all(r.passed for r in routes) and all(c.passed for c in checks) else 1
+
+
 def _eval_generation(settings: Settings, args: argparse.Namespace) -> int:
     from datetime import date
 
@@ -400,6 +440,8 @@ def _dispatch(settings: Settings, args: argparse.Namespace) -> int:
         return _eval_threshold(settings, args.gold, args.retriever)
     if args.eval_command == "generation":
         return _eval_generation(settings, args)
+    if args.eval_command == "demo-prompts":
+        return _eval_demo_prompts(settings, args.file)
     return _eval_retrieval(settings, args.gold, args.retriever)
 
 
@@ -421,7 +463,7 @@ def main(argv: list[str] | None = None) -> int:
         return _serve(args.host, args.port)
     if args.command == "eval" and args.eval_command is None:
         print(
-            "usage: smartdesk eval {retrieval,threshold,generation} [--gold PATH]",
+            "usage: smartdesk eval {retrieval,threshold,generation,demo-prompts} [--gold PATH]",
             file=sys.stderr,
         )
         return 2

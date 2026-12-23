@@ -6,7 +6,7 @@ All secrets are read from the environment (or a local ``.env``); nothing is hard
 
 from typing import Any, Literal
 
-from pydantic import ValidationError, model_validator
+from pydantic import Field, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Placeholder stamped into the Jira fields when the fake ticketing backend is selected, so
@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     # (``smartdesk eval retrieval --retriever sparse``): its scores aren't on the 0-1 scale
     # the answer/refuse cut-off needs.
     retriever: Literal["hybrid", "dense"] = "hybrid"
+
+    # Answer cache: reuse a knowledge-base answer when the same question comes back (one
+    # cache shared by every session of the backend). 0 seconds turns it off.
+    answer_cache_ttl_seconds: int = Field(default=3600, ge=0)
+    answer_cache_max_entries: int = Field(default=256, ge=1)
 
     # Jira (required only when ticketing_backend == "jira")
     jira_base_url: str

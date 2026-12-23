@@ -683,6 +683,37 @@ identity it ran as, the authorization boundary of §9.
 
 ---
 
+## Console fits the window + "Try these" demo prompts  ✅ _run locally, checked in headless Chrome_
+
+**Delivered:** the console fits the window at 1366×650, 1536×730, 1600×900 and 1920×960 with
+no page scroll. Only the panels scroll, and the trace stays pinned to its newest step. A
+**Try these** panel in the toolbar holds demo prompts grouped by what they show. Clicking one
+switches the search mode, sends it, closes the panel and shows a note on what to expect.
+The toolbar is locked while a reply streams in.
+
+**Run it:**
+
+```bash
+uv run smartdesk eval demo-prompts
+# 12/12 prompts route as expected.
+# 24/24 claims hold at the 0.40 cut-off.
+```
+
+Then, in the console:
+
+| Prompt (from Try these) | Mode | What you see |
+|---|---|---|
+| what happens if I don't agree with my score? | BM25 | Refused, ticket offered (best passage 0.32). Switch to **Dense** and resend: answered from the performance review policy (0.55). |
+| Where do I download GlobalReach? | Compare | "BM25 changed the top result": the table shows it-support-faq first for dense, it-vpn-setup first for hybrid |
+| What do I need to do on my first day at NovaTech? | Compare | "BM25 changed the top result": onboarding-welcome-handbook first for dense, onboarding-day-one (▲ 2) first for hybrid |
+| 2FA | Compare | Hybrid ranks the code of conduct #1, yet the answer comes from the MFA guide: only passages above 0.40 reach the answer model. BM25 alone refuses. |
+| How do I connect to the office printer? | any | Refused in every mode (best 0.36). |
+
+**Proves:** the search modes really differ, in both directions, and each claim shown in the
+demo is re-checked against the live index rather than remembered.
+
+---
+
 ## Demo video run order (#36)
 
 One take in the console UI (`TICKETING_BACKEND=fake`), about 4 minutes:

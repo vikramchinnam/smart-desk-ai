@@ -12,7 +12,9 @@ set rather than failing deep in a later call (spec §1 "Validation by type", §1
 - `Settings` — `pydantic-settings` model: OpenAI (`openai_api_key`, `openai_model`,
   `embedding_model`), `ticketing_backend` (`"jira"` | `"fake"`, default `"jira"`), `retriever`
   (`"hybrid"` | `"dense"`, default `"hybrid"`: the mode a session starts in; clients can switch
-  per turn, see [`switch.md`](retrieval/switch.md)), Jira
+  per turn, see [`switch.md`](retrieval/switch.md)), the answer cache
+  (`answer_cache_ttl_seconds`, default 3600, 0 turns it off; `answer_cache_max_entries`, default
+  256; see [`cache.md`](agent/cache.md)), Jira
   (`jira_*`), and storage (`chroma_path`, default `./.chroma`).
 - `get_settings(env_file=".env") -> Settings` — load + validate.
 - `ConfigError` — raised with a message listing all missing/invalid keys.

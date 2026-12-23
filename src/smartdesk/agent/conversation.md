@@ -16,8 +16,24 @@ and the single owner of the session's memory.
     only: `dense`, `bm25`, `hybrid` or `compare`) switches the
     [`SwitchableRetriever`](../retrieval/switch.md) for this and later turns; it raises
     `ValueError` if the retriever has a fixed mode.
+  - `submit_ticket(edits: TicketEdits | None, on_event=None) -> Reply` — the ticket form's
+    route: create the pending draft with the employee's edits to summary, description,
+    category and priority (never the email, which stays the session's), or cancel it
+    (`None`). Submitting is the explicit confirmation, and the ticket goes through the same
+    `confirm_and_create` step as replying "yes". Raises `NoDraftError` when no draft is
+    waiting, so a second click can't create a duplicate. A ticketing outage keeps the edited
+    draft for a retry.
+  - `view_ticket(ticket_id, on_event=None) -> Reply` — open one of the employee's own tickets
+    (a list's Open or a card's Refresh), via the same reporter-scoped lookup as status.
+  - `comment_on_ticket(ticket_id, text, on_event=None) -> Reply` — post the employee's
+    comment (the click is the confirmation) through the ownership-checked `add_comment`,
+    then show the ticket again with the comment. A missing ticket and someone else's ticket
+    get the same answer (spec §9).
   - `email` — the self-asserted email established this session, if any (spec §9).
 - `Reply` — one turn's response: `text` plus `citations` (empty unless it's an answer),
+  `ticket_draft` and `draft_reasons` (the ticket awaiting confirmation, for a form),
+  `ticket_view` (the one ticket a turn opened, for a card) and `ticket_choices` (tickets
+  listed to choose from),
   `route` (the flow the turn took) and `trace` (the route and each backend call, in order —
   also on a degraded turn, where the failed call is marked).
 
@@ -44,3 +60,11 @@ the turn retries once the backend recovers.
 [`tests/test_graph.py`](../../../tests/test_graph.md) drives whole conversations through
 `send`, and [`tests/test_cli.py`](../../../tests/test_cli.md) covers the `chat` loop against
 a fake conversation.
+
+## After a backend outage
+
+A turn that hits a `ServiceError` returns the polite message and leaves the session state as
+it was, so repeating the turn retries. The exception is an email given in that turn: it is
+kept, so the employee isn't asked for it again. A pending email request only captures a reply
+that has an email in it. Anything else is a fresh turn, so the conversation can't get stuck
+re-asking.
