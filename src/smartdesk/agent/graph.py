@@ -1,6 +1,6 @@
 """Assemble the LangGraph that orchestrates SmartDesk's flows (spec §7.4).
 
-The graph is a shallow hub-and-spoke: a single ``ingest`` node captures the session email
+The graph is a shallow hub-and-spoke: a single ``triage`` node captures the session email
 and decides the route, a conditional edge dispatches to exactly one capability node, and
 that node ends the turn. Multi-turn behaviour (human-in-the-loop confirmation, ticket
 selection, email capture) is carried by the ``pending`` field in the state, not by graph
@@ -20,7 +20,7 @@ from langgraph.graph.state import CompiledStateGraph
 from smartdesk.agent.nodes import AgentDeps, AgentNodes, ConversationState
 from smartdesk.agent.trace import TraceRecorder
 
-# Route label (set by AgentNodes.ingest) -> node name. The capability labels match
+# Route label (set by AgentNodes.triage) -> node name. The capability labels match
 # smartdesk.agent.intents.Intent values; "confirm"/"select" are the pending follow-ups.
 _ROUTES: dict[Hashable, str] = {
     "answer": "answer",
@@ -55,7 +55,7 @@ def build_graph(
 
     builder: StateGraph[ConversationState] = StateGraph(ConversationState)
 
-    builder.add_node("ingest", nodes.ingest)
+    builder.add_node("triage", nodes.triage)
     builder.add_node("answer", nodes.answer)
     builder.add_node("escalate", nodes.escalate)
     builder.add_node("confirm", nodes.confirm)
@@ -67,8 +67,8 @@ def build_graph(
     builder.add_node("smalltalk", nodes.smalltalk)
     builder.add_node("out_of_scope", nodes.out_of_scope)
 
-    builder.add_edge(START, "ingest")
-    builder.add_conditional_edges("ingest", route, _ROUTES)
+    builder.add_edge(START, "triage")
+    builder.add_conditional_edges("triage", route, _ROUTES)
     for node in _ROUTES.values():  # every capability node ends the turn
         builder.add_edge(node, END)
 

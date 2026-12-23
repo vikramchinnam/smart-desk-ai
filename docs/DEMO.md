@@ -348,7 +348,7 @@ the email captured once and reused across the escalate/confirm/status turns.
 
 ```mermaid
 flowchart TB
-    CONV["Conversation<br/>(session memory: email, pending)"]:::on --> ING["ingest<br/>capture email · classify / honor pending"]:::on
+    CONV["Conversation<br/>(session memory: email, pending)"]:::on --> ING["triage<br/>capture email · classify / honor pending"]:::on
     ING --> ROUTE{{route}}:::on
     ROUTE -->|answer| ANS["answer"]:::on
     ROUTE -->|escalate / confirm| ESC["escalate → confirm"]:::on
@@ -617,7 +617,7 @@ reveal whether the ticket exists.
 
 ```mermaid
 flowchart LR
-    ING["ingest<br/>'reply to SD-n' or ticket in view"]:::on --> REPLY["reply<br/>draft + ownership check"]:::on
+    ING["triage<br/>'reply to SD-n' or ticket in view"]:::on --> REPLY["reply<br/>draft + ownership check"]:::on
     REPLY -->|pending ReplyConfirmation| CR["confirm_reply<br/>explicit yes only"]:::on
     REPLY --> LIST["port.list_tickets_for(email)"]:::on
     CR --> COMMENT["port.add_comment(email, id, text)"]:::on

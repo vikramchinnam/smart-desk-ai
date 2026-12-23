@@ -13,7 +13,7 @@ Assemble the LangGraph `StateGraph` that orchestrates SmartDesk's flows (spec §
 
 ## Why it's shaped this way
 
-The topology is a shallow hub-and-spoke: `START → ingest`, a conditional edge from `ingest`
+The topology is a shallow hub-and-spoke: `START → triage`, a conditional edge from `triage`
 dispatching to exactly one capability node (via `AgentNodes.route`), and that node → `END`.
 All multi-turn behaviour lives in the `pending` field ([`nodes.py`](nodes.md)), not in graph
 shape, so the graph stays flat and legible.
