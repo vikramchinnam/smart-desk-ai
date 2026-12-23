@@ -704,8 +704,8 @@ Then, in the console:
 | Prompt (from Try these) | Mode | What you see |
 |---|---|---|
 | what happens if I don't agree with my score? | BM25 | Refused, ticket offered (best passage 0.32). Switch to **Dense** and resend: answered from the performance review policy (0.55). |
-| Where do I download GlobalReach? | Compare | "#1 differs: dense it-support-faq → hybrid it-vpn-setup" |
-| What do I need to do on my first day at NovaTech? | Compare | "#1 differs: dense onboarding-welcome-handbook → hybrid onboarding-day-one" |
+| Where do I download GlobalReach? | Compare | "BM25 changed the top result": the table shows it-support-faq first for dense, it-vpn-setup first for hybrid |
+| What do I need to do on my first day at NovaTech? | Compare | "BM25 changed the top result": onboarding-welcome-handbook first for dense, onboarding-day-one (▲ 2) first for hybrid |
 | 2FA | Compare | Hybrid ranks the code of conduct #1, yet the answer comes from the MFA guide: only passages above 0.40 reach the answer model. BM25 alone refuses. |
 | How do I connect to the office printer? | any | Refused in every mode (best 0.36). |
 

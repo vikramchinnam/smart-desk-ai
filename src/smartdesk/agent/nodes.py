@@ -32,20 +32,36 @@ from typing import Literal, TypedDict
 
 from pydantic import BaseModel
 
-from smartdesk.agent.answer import Answerer, Retriever, answer_question
+from smartdesk.agent.answer import (
+    Answerer,
+    AskResult,
+    Retriever,
+    answer_from_grounded,
+    answer_question,
+    retrieve_grounded,
+)
+from smartdesk.agent.cache import AnswerStore
+from smartdesk.agent.drafter import TicketDrafter, TicketFields, fallback_fields
 from smartdesk.agent.escalate import confirm_and_create, render_draft
 from smartdesk.agent.intents import Intent, IntentClassifier
 from smartdesk.agent.prompts import OUT_OF_SCOPE_REPLY, SMALLTALK_REPLY
 from smartdesk.agent.status import lookup_tickets, render_status, render_ticket_detail
 from smartdesk.models import Citation, Ticket, TicketDraft
+from smartdesk.resilience import ServiceError
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ticketing.port import TicketingPort
 
 
 class Confirmation(BaseModel):
-    """Pending human-in-the-loop decision: a drafted ticket awaiting an explicit yes/no."""
+    """Pending human-in-the-loop decision: a drafted ticket awaiting an explicit yes/no.
+
+    The reasons say why the drafter inferred the category and priority, so a client can
+    show them beside the fields the employee may change (empty when nothing was inferred).
+    """
 
     draft: TicketDraft
+    category_reason: str = ""
+    priority_reason: str = ""
 
 
 class Selection(BaseModel):
@@ -93,6 +109,8 @@ class ConversationState(TypedDict, total=False):
     next_node: str
     reply: str
     citations: list[Citation]
+    ticket_shown: Ticket | None  # this turn opened one ticket (for a client's ticket card)
+    ticket_choices: list[Ticket]  # this turn listed several to choose from
 
 
 @dataclass
@@ -104,6 +122,10 @@ class AgentDeps:
     port: TicketingPort
     email_map: EmailTicketMap
     classifier: IntentClassifier
+    answer_cache: AnswerStore | None = None
+    """Reuses knowledge-base answers to repeated questions; None turns caching off."""
+    drafter: TicketDrafter | None = None
+    """Writes the ticket's summary, description, category and priority; None: plain draft."""
 
 
 # The domain is dot-separated labels, so a sentence's full stop is never part of the email.
@@ -174,10 +196,15 @@ def _is_email_reply(text: str) -> bool:
     return email is not None and len(text.replace(email, " ").split()) <= 3
 
 
-def _summarize(issue: str, limit: int = 80) -> str:
-    """A one-line summary for a ticket: the first line of the issue, truncated."""
-    first_line = issue.strip().splitlines()[0] if issue.strip() else issue.strip()
-    return first_line if len(first_line) <= limit else first_line[: limit - 1].rstrip() + "…"
+TICKET_DECLINED = (
+    "No problem — I won't create that ticket. Let me know if there's anything else I can help with."
+)
+
+
+def created_reply(ticket: Ticket) -> str:
+    """What SmartDesk says once a ticket exists: its id and a link to track it."""
+    link = f" ({ticket.url})" if ticket.url else ""
+    return f"Done — I've created ticket {ticket.id}{link}. You can ask me for its status any time."
 
 
 def _choose_issue(issue: str, last_question: str | None, message: str) -> str:
@@ -272,10 +299,32 @@ class AgentNodes:
     def answer(self, state: ConversationState) -> ConversationState:
         """Grounded, cited answer from the knowledge base, or a refusal that offers a ticket."""
         question = state["user_message"]
-        result = answer_question(question, self._deps.retriever, self._deps.answerer)
+        result = self._answer(question)
         # A refusal ends by offering a ticket; remember the question so a "yes" can accept it.
         pending = None if result.answered else TicketOffer(question=question)
         return {"reply": result.answer, "citations": result.citations, "pending": pending}
+
+    def _answer(self, question: str) -> AskResult:
+        """The stored answer to a repeated question, or a fresh one (stored for next time)."""
+        cache = self._deps.answer_cache
+        if cache is None:
+            return answer_question(question, self._deps.retriever, self._deps.answerer)
+        mode = getattr(self._deps.retriever, "mode", None)  # answers differ by search mode
+        if cache.needs_search(mode):
+            # Compare: the search is the point (its ranking table), so always run it; only
+            # the answer model is skipped when the answer is already cached.
+            grounded = retrieve_grounded(question, self._deps.retriever)
+            hit = cache.get(question, mode)
+            if hit is not None:
+                return hit.result
+            result = answer_from_grounded(question, grounded, self._deps.answerer)
+        else:
+            hit = cache.get(question, mode)
+            if hit is not None:
+                return hit.result
+            result = answer_question(question, self._deps.retriever, self._deps.answerer)
+        cache.put(question, mode, result)
+        return result
 
     def decline_offer(self, state: ConversationState) -> ConversationState:
         """The employee turned down the ticket offered with a refusal."""
@@ -299,14 +348,32 @@ class AgentNodes:
                 ),
             }
         issue_text = _choose_issue(issue, state.get("last_question"), state["user_message"])
+        fields = self._draft_fields(issue_text, state.get("history", []))
         draft = TicketDraft(
-            email=email, summary=_summarize(issue_text), description=issue_text
+            email=email,
+            summary=fields.summary,
+            description=fields.description,
+            category=fields.category,
+            priority=fields.priority,
         )
         return {
-            "pending": Confirmation(draft=draft),
+            "pending": Confirmation(
+                draft=draft,
+                category_reason=fields.category_reason,
+                priority_reason=fields.priority_reason,
+            ),
             "draft_issue": None,
             "reply": render_draft(draft) + "\n\nShall I go ahead and create this ticket? (yes/no)",
         }
+
+    def _draft_fields(self, issue: str, history: list[tuple[str, str]]) -> TicketFields:
+        """The drafter's fields, or the plain draft if there is none or it is unavailable."""
+        if self._deps.drafter is None:
+            return fallback_fields(issue)
+        try:
+            return self._deps.drafter.draft(issue, history)
+        except ServiceError:
+            return fallback_fields(issue)  # drafting is a nicety; escalation must still work
 
     def confirm(self, state: ConversationState) -> ConversationState:
         """Create the drafted ticket only on an explicit yes (spec §7.2, HITL)."""
@@ -319,21 +386,9 @@ class AgentNodes:
                 draft, self._deps.port, self._deps.email_map, lambda _draft: True
             )
             assert ticket is not None  # confirm returns True, so a ticket is always created
-            link = f" ({ticket.url})" if ticket.url else ""
-            return {
-                "pending": None,
-                "reply": (
-                    f"Done — I've created ticket {ticket.id}{link}. "
-                    "You can ask me for its status any time."
-                ),
-                "citations": [],
-            }
+            return {"pending": None, "reply": created_reply(ticket), "citations": []}
         if _is_no(message):
-            return {
-                "pending": None,
-                "reply": "No problem — I won't create that ticket. Let me know if there's "
-                "anything else I can help with.",
-            }
+            return {"pending": None, "reply": TICKET_DECLINED}
         return {
             "reply": "Just to confirm: shall I create the ticket? Please reply yes or no.",
         }
@@ -355,6 +410,8 @@ class AgentNodes:
             "ticket_in_view": in_view,
             "reply": render_status(email, tickets),
             "citations": [],
+            "ticket_shown": tickets[0] if len(tickets) == 1 else None,
+            "ticket_choices": tickets if len(tickets) > 1 else [],
         }
 
     def select(self, state: ConversationState) -> ConversationState:
@@ -371,6 +428,7 @@ class AgentNodes:
             "pending": None,
             "ticket_in_view": chosen.id,
             "reply": "Here's that ticket:\n" + render_ticket_detail(chosen),
+            "ticket_shown": chosen,
         }
 
     # -- replying to the support team on a ticket -------------------------------------------

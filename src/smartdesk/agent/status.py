@@ -35,6 +35,12 @@ def lookup_tickets(email: str, port: TicketingPort) -> list[Ticket]:
 def render_ticket_detail(ticket: Ticket) -> str:
     """One ticket's live status and comments, as shown to the employee."""
     lines = [f"{ticket.id} — {ticket.status.value}: {ticket.summary}"]
+    facts = [
+        f"Category: {ticket.category.value}" if ticket.category else "",
+        f"Priority: {ticket.priority.value}" if ticket.priority else "",
+    ]
+    if any(facts):
+        lines.append("  " + " · ".join(f for f in facts if f))
     if ticket.url:
         lines.append(f"  Link: {ticket.url}")
     if ticket.comments:
@@ -60,7 +66,5 @@ def render_status(email: str, tickets: list[Ticket]) -> str:
     if len(tickets) == 1:
         return "Here's your ticket:\n" + render_ticket_detail(tickets[0])
     lines = [f"You have {len(tickets)} tickets. Tell me which one to open for full details:"]
-    lines.extend(
-        f"  {i}. {t.id} — {t.status.value}: {t.summary}" for i, t in enumerate(tickets, 1)
-    )
+    lines.extend(f"  {i}. {t.id} — {t.status.value}: {t.summary}" for i, t in enumerate(tickets, 1))
     return "\n".join(lines)

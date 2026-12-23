@@ -115,6 +115,8 @@ class Ticket(BaseModel):
     summary: str
     url: str | None = None
     comments: list[str] = Field(default_factory=list)
+    category: Category | None = None
+    priority: Priority | None = None
 
 
 class GoldQuestion(BaseModel):

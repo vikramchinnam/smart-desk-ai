@@ -56,7 +56,12 @@ from smartdesk.retrieval.sparse import SparseRetriever
 from smartdesk.ticketing.email_map import EmailTicketMap
 from smartdesk.ui.demo_prompts import DEFAULT_PATH as _DEFAULT_DEMO_PROMPTS
 from smartdesk.ui.demo_prompts import DemoPromptsError, load_demo_prompts
-from smartdesk.wiring import build_conversation, build_retriever, build_ticketing
+from smartdesk.wiring import (
+    build_answer_cache,
+    build_conversation,
+    build_retriever,
+    build_ticketing,
+)
 
 _DEFAULT_KB = "kb"
 _DEFAULT_GOLD = "eval/gold_set.json"
@@ -280,7 +285,7 @@ def _status(settings: Settings, email: str) -> int:
 
 def _build_conversation(settings: Settings) -> Conversation:
     """Wire the production adapters into a multi-turn :class:`Conversation`."""
-    return build_conversation(settings)
+    return build_conversation(settings, answer_cache=build_answer_cache(settings))
 
 
 def _chat(settings: Settings) -> int:

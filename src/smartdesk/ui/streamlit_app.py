@@ -29,17 +29,19 @@ import html
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
-from typing import cast
+from typing import Any, cast
 
 import httpx
+from pydantic import ValidationError
 
 from smartdesk.agent.trace import TraceEvent
-from smartdesk.models import Citation
+from smartdesk.models import Category, Citation, Priority, Ticket, TicketDraft
 from smartdesk.ui.demo_prompts import DemoGroup, DemoPrompt, DemoPromptsError, load_demo_prompts
 
 _DEFAULT_API_URL = "http://localhost:8000"
@@ -68,6 +70,9 @@ _ROUTE_DETAIL = {
     "decline_offer": "Ticket offer declined",
     "escalate": "Routes to escalation",
     "confirm": "Follow-up to the ticket draft",
+    "confirm  via=form": "Ticket form submitted: your click is the confirmation",
+    "view  via=form": "Opens the ticket you picked, with its live status",
+    "comment  via=form": "Posts your comment: your click is the confirmation",
     "status": "Routes to ticket status",
     "select": "Follow-up: picking a ticket",
     "reply": "Routes to a ticket reply",
@@ -82,7 +87,20 @@ _AUDIT_NAMES = {
     "assistant_model": "model",
     "knowledge_base": "kb",
     "ticketing": "tickets",
+    "cache": "cache",
 }
+
+
+@dataclass(frozen=True)
+class RankRow:
+    """One row of the dense-vs-hybrid table: a rank, the document each search put there,
+    and how the hybrid's document moved compared with dense alone."""
+
+    rank: int
+    dense: str  # "" when dense found fewer documents
+    hybrid: str
+    change: str  # "same", "up 2", "down 3", "new" (not in dense's list) or ""
+    dense_kept: bool = True  # False: dense's document isn't in the hybrid's list at all
 
 
 @dataclass(frozen=True)
@@ -93,6 +111,7 @@ class TraceStep:
     detail: str
     ok: bool = True
     routing: bool = False  # drawn dashed, like a gateway: it decides, it doesn't fetch
+    ranking: tuple[RankRow, ...] = ()  # a side-by-side table under the detail (compare)
 
 
 @dataclass(frozen=True)
@@ -137,6 +156,19 @@ class StreamError(RuntimeError):
     """The backend's turn stream ended with an error, or without a reply."""
 
 
+def parse_event(raw: object) -> TraceEvent | None:
+    """A trace event from the backend, or None if this console doesn't know its kind.
+
+    The backend can be newer than the console (a new step type, say); an unknown step is
+    left out of the trace rather than failing the whole turn.
+    """
+    try:
+        return TraceEvent.model_validate(raw)
+    except ValidationError:
+        _log.warning("Skipping a trace event this console doesn't recognise: %r", raw)
+        return None
+
+
 def post_chat_stream(
     base_url: str,
     message: str,
@@ -167,13 +199,34 @@ def post_chat_stream(
             item = json.loads(line)
             kind = item.pop("type", None)
             if kind == "event":
-                on_event(TraceEvent.model_validate(item["event"]))
+                event = parse_event(item["event"])
+                if event is not None:
+                    on_event(event)
             elif kind == "reply":
                 result: dict[str, object] = item
                 return result
             elif kind == "error":
                 raise StreamError(str(item.get("detail", "The turn failed.")))
     raise StreamError("The backend ended the turn without a reply.")
+
+
+_CACHE_SKIPPED = {
+    "email": "Not used: messages with an email address are never shared",
+}
+
+
+def cache_note(trace: list[TraceEvent]) -> str | None:
+    """A line under a reply that came from the answer cache, so it's visible in the chat."""
+    for event in trace:
+        if event.component == "cache" and event.action == "hit":
+            stored = _detail_value(event.detail, "stored") or "earlier"
+            if _detail_value(event.detail, "mode") == "compare":
+                return (
+                    f"_⚡ Answer from the cache (saved at {stored}): no model call. "
+                    "The dense-vs-hybrid table in the trace is from a fresh search._"
+                )
+            return f"_⚡ From the answer cache (saved at {stored}): no search, no model call._"
+    return None
 
 
 _SESSION_RESTARTED = (
@@ -207,6 +260,233 @@ def send_turn(
             raise
     reply = post_chat_stream(base_url, message, None, on_event, search_mode=search_mode)
     return reply, True
+
+
+DRAFT_INTRO = (
+    "Here's the support ticket I'll raise for you. Check the details below and change "
+    "anything that isn't right: nothing is created until you press **Create ticket**."
+)
+_NOT_SET = "Not set"
+
+
+@dataclass(frozen=True)
+class TicketForm:
+    """A drafted ticket awaiting confirmation, as the chat's form shows it."""
+
+    draft: TicketDraft
+    reasons: dict[str, str]
+    round: int  # a new number per draft, so the form's fields start from the new values
+
+
+def ticket_form_from(data: dict[str, object], round_: int) -> TicketForm | None:
+    """The form to show after a reply, or None if no ticket awaits confirmation."""
+    raw = data.get("ticket_draft")
+    if raw is None:
+        return None
+    reasons = cast("dict[str, str]", data.get("draft_reasons") or {})
+    return TicketForm(TicketDraft.model_validate(raw), dict(reasons), round_)
+
+
+def suggestion_caption(field: str, value: str | None, reasons: dict[str, str]) -> str:
+    """The note under an inferred field: what SmartDesk suggested and why."""
+    if value is None:
+        return "Not inferred: choose one if you know it."
+    reason = reasons.get(field)
+    return f"Suggested {value}" + (f": {reason}" if reason else "")
+
+
+def form_fields(summary: str, description: str, category: str, priority: str) -> dict[str, object]:
+    """The submitted form as ``/chat/ticket`` fields ("Not set" sends no value)."""
+    return {
+        "summary": summary.strip(),
+        "description": description.strip(),
+        "category": None if category == _NOT_SET else category,
+        "priority": None if priority == _NOT_SET else priority,
+    }
+
+
+def post_ticket_form(
+    base_url: str,
+    session_id: str,
+    action: str,
+    fields: dict[str, object] | None,
+    *,
+    timeout: float = 60.0,
+) -> dict[str, object]:
+    """Submit the ticket form: create the drafted ticket with ``fields``, or cancel it.
+
+    Raises:
+        httpx.HTTPError: on a transport failure or a non-2xx status (409: no draft waiting).
+    """
+    payload = {"session_id": session_id, "action": action, "fields": fields}
+    response = httpx.post(f"{base_url}/chat/ticket", json=payload, timeout=timeout)
+    response.raise_for_status()
+    result: dict[str, object] = response.json()
+    return result
+
+
+def post_ticket_action(
+    base_url: str, action: str, payload: dict[str, object], *, timeout: float = 60.0
+) -> dict[str, object]:
+    """Open (``view``) or comment on (``comment``) one of the session's tickets.
+
+    Raises:
+        httpx.HTTPError: on a transport failure or a non-2xx status.
+    """
+    response = httpx.post(f"{base_url}/chat/ticket/{action}", json=payload, timeout=timeout)
+    response.raise_for_status()
+    result: dict[str, object] = response.json()
+    return result
+
+
+def ticket_from(data: dict[str, object]) -> Ticket | None:
+    """The ticket a reply opened (for the ticket card), if any."""
+    raw = data.get("ticket_view")
+    return None if raw is None else Ticket.model_validate(raw)
+
+
+def choices_from(data: dict[str, object]) -> list[Ticket]:
+    """The tickets a reply listed to choose from."""
+    return [Ticket.model_validate(t) for t in cast("list[object]", data.get("ticket_choices", []))]
+
+
+TICKET_INTRO = (
+    "Here's your ticket. Its live status and updates are below, and you can add a comment there."
+)
+
+
+def widget_intro(data: dict[str, object], reply: str) -> str:
+    """The chat text above a form, card or list (which shows the details itself)."""
+    if data.get("ticket_draft") is not None:
+        return DRAFT_INTRO
+    if data.get("ticket_view") is not None:
+        return reply if reply.startswith("Sent") else TICKET_INTRO
+    choices = data.get("ticket_choices") or []
+    if choices:
+        return (
+            f"You have {len(cast('list[object]', choices))} tickets. Open one below, "
+            "or reply with its number."
+        )
+    return reply
+
+
+_STATUS_CLASS = {
+    "Open": "open",
+    "In Progress": "progress",
+    "Resolved": "resolved",
+    "Closed": "closed",
+}
+
+
+def _status_pill(ticket: Ticket) -> str:
+    kind = _STATUS_CLASS.get(ticket.status.value, "open")
+    return f'<span class="sd-st sd-st-{kind}">{html.escape(ticket.status.value)}</span>'
+
+
+def ticket_row_html(ticket: Ticket) -> str:
+    """One line of the ticket list: id, status and summary."""
+    return (
+        f'<div class="sd-trow"><b>{html.escape(ticket.id)}</b> {_status_pill(ticket)} '
+        f"<span>{html.escape(ticket.summary)}</span></div>"
+    )
+
+
+def ticket_card_html(ticket: Ticket) -> str:
+    """The ticket card: id, status, summary, category, priority, link and the updates."""
+    facts = [
+        f"<span><i>Category</i> {html.escape(ticket.category.value)}</span>"
+        if ticket.category
+        else "",
+        f"<span><i>Priority</i> {html.escape(ticket.priority.value)}</span>"
+        if ticket.priority
+        else "",
+        f'<a href="{html.escape(ticket.url)}" target="_blank">Open in Jira ↗</a>'
+        if ticket.url
+        else "",
+    ]
+    updates = []
+    for comment in ticket.comments:
+        mine = comment.startswith("Reply from ")
+        who, _, body = comment.partition(": ") if mine else ("Support team", "", comment)
+        who = "You" if mine else who
+        cls = "sd-upd sd-upd-me" if mine else "sd-upd"
+        updates.append(
+            f'<div class="{cls}"><b>{html.escape(who)}</b> {html.escape(body or comment)}</div>'
+        )
+    body = "".join(updates) or '<div class="sd-upd sd-upd-none">No updates yet.</div>'
+    return (
+        '<div class="sd-tcard">'
+        f'<div class="sd-tcard-head"><b>{html.escape(ticket.id)}</b>{_status_pill(ticket)}</div>'
+        f'<div class="sd-tcard-sum">{html.escape(ticket.summary)}</div>'
+        f'<div class="sd-tcard-facts">{"".join(f for f in facts if f)}</div>'
+        f'<div class="sd-tcard-label">Updates</div>{body}</div>'
+    )
+
+
+_WIDGET_KINDS_LIVE = ("form", "card", "list")
+_TICKET_ID_RE = re.compile(r"\b[A-Z][A-Z0-9]*-\d+\b")
+
+
+def widget_from(data: dict[str, object], key: int) -> dict[str, Any] | None:
+    """The form, card or list a reply carries, to anchor under its chat line."""
+    form = ticket_form_from(data, key)
+    if form is not None:
+        return {"kind": "form", "key": key, "form": form}
+    ticket = ticket_from(data)
+    if ticket is not None:
+        return {"kind": "card", "key": key, "ticket": ticket}
+    choices = choices_from(data)
+    if choices:
+        return {"kind": "list", "key": key, "tickets": choices}
+    return None
+
+
+def active_widget_index(messages: list[dict[str, Any]]) -> int | None:
+    """The message whose widget is interactive: the newest one with a form, card or list."""
+    for i in range(len(messages) - 1, -1, -1):
+        widget = messages[i].get("widget")
+        if widget is not None and widget["kind"] in _WIDGET_KINDS_LIVE:
+            return i
+    return None
+
+
+def submitted_widget(
+    form: TicketForm, fields: dict[str, object], action: str, data: dict[str, object]
+) -> dict[str, Any]:
+    """What a submitted ticket form collapses to: what was sent, and what came of it."""
+    if action == "create":
+        found = _TICKET_ID_RE.search(cast("str", data.get("reply", "")))
+        outcome = f"Created {found.group(0)}" if found else "Submitted"
+    else:
+        outcome = "Cancelled"
+    return {
+        "kind": "done",
+        "summary": str(fields.get("summary") or form.draft.summary),
+        "category": fields.get("category"),
+        "priority": fields.get("priority"),
+        "outcome": outcome,
+    }
+
+
+def widget_snapshot_html(widget: dict[str, Any]) -> str:
+    """A read-only form, card or list: earlier ones in the chat, kept for the record."""
+    kind = widget["kind"]
+    if kind == "card":
+        return f'<div class="sd-snap">{ticket_card_html(widget["ticket"])}</div>'
+    if kind == "list":
+        rows = "".join(ticket_row_html(t) for t in widget["tickets"])
+        return f'<div class="sd-snap sd-snap-list">{rows}</div>'
+    if kind == "form":
+        draft = widget["form"].draft
+        return (
+            f'<div class="sd-snap"><b>Support ticket draft</b> · {html.escape(draft.summary)}</div>'
+        )
+    facts = " · ".join(str(v) for v in (widget.get("category"), widget.get("priority")) if v)
+    return (
+        f'<div class="sd-snap"><b>Support ticket</b> · {html.escape(widget["summary"])}'
+        + (f" · {html.escape(facts)}" if facts else "")
+        + f' <span class="sd-snap-out">{html.escape(widget["outcome"])}</span></div>'
+    )
 
 
 def friendly_error(exc: Exception) -> str:
@@ -255,9 +535,43 @@ def _describe(event: TraceEvent) -> TraceStep:
     if event.component == "assistant_model" and event.action == "classify":
         name, routing = "Intent classifier", True
         detail = f"Classified as {_detail_value(d, 'intent') or 'unknown'}"
+    elif event.component == "assistant_model" and event.action == "draft":
+        name, routing = "Ticket drafter", False
+        if "fallback=plain" in d:
+            detail = "Unavailable: using your message as the draft"
+        else:
+            category, priority = _detail_value(d, "category"), _detail_value(d, "priority")
+            parts = ["Wrote the summary and description"]
+            if category and category != "-":
+                parts.append(f"{category} issue")
+            if priority and priority != "-":
+                parts.append(f"{priority} priority")
+            detail = " · ".join(parts)
     elif event.component == "assistant_model":
         name, routing = "Answer model", False
         detail = f"Writes from {_detail_value(d, 'passages')} passage(s), cites sources"
+    elif event.component == "cache":
+        name, routing = "Answer cache", False
+        if event.action == "hit":
+            what = "answer" if _detail_value(d, "answered") != "no" else "refusal"
+            stored = _detail_value(d, "stored") or "earlier"
+            if _detail_value(d, "mode") == "compare":
+                detail = (
+                    f"Reused the {what} saved at {stored} · "
+                    "searched only for the comparison, no model call"
+                )
+            else:
+                detail = f"Reused the {what} saved at {stored} · no search, no model call"
+        elif event.action == "skip":
+            detail = _CACHE_SKIPPED.get(
+                _detail_value(d, "reason") or "", "Not used for this question: searching afresh"
+            )
+        else:
+            detail = (
+                "Saved: Hybrid and Compare reuse this answer next time"
+                if _detail_value(d, "mode") in ("hybrid", "compare")
+                else "Saved: the same question is answered instantly next time"
+            )
     elif event.component == "knowledge_base":
         mode = _detail_value(d, "mode")
         name = {
@@ -330,19 +644,30 @@ def _compare_step(event: TraceEvent) -> TraceStep | None:
     dense_top, hybrid_top = _detail_value(d, "dense_top"), _detail_value(d, "hybrid_top")
     if event.component != "knowledge_base" or not event.ok or not dense_top or not hybrid_top:
         return None
-    dense = [doc for doc in dense_top.split(",") if doc != "-"]
-    hybrid = [doc for doc in hybrid_top.split(",") if doc != "-"]
+    # Several passages can come from one document: rank documents, not passages.
+    dense = list(dict.fromkeys(doc for doc in dense_top.split(",") if doc != "-"))
+    hybrid = list(dict.fromkeys(doc for doc in hybrid_top.split(",") if doc != "-"))
     shared = len(set(dense) & set(hybrid))
-    overlap = f"{shared} of {len(set(hybrid))} documents in both"
     if dense[:1] == hybrid[:1]:
-        verdict = f"Same #1: {hybrid[0] if hybrid else 'none'}"
+        headline = f"Both put {hybrid[0] if hybrid else 'nothing'} first"
     else:
-        verdict = f"#1 differs: dense {dense[0] if dense else 'none'} → hybrid {hybrid[0]}"
+        headline = "BM25 changed the top result"
+    rows = []
+    for i in range(max(len(dense), len(hybrid))):
+        d_doc = dense[i] if i < len(dense) else ""
+        h_doc = hybrid[i] if i < len(hybrid) else ""
+        if not h_doc:
+            change = ""
+        elif h_doc not in dense:
+            change = "new"
+        else:
+            moved = dense.index(h_doc) - i
+            change = "same" if moved == 0 else f"up {moved}" if moved > 0 else f"down {-moved}"
+        rows.append(RankRow(i + 1, d_doc, h_doc, change, dense_kept=not d_doc or d_doc in hybrid))
     return TraceStep(
         "Dense vs hybrid",
-        f"{verdict} · {overlap}\n"
-        f"Dense: {', '.join(dict.fromkeys(dense))}\n"
-        f"Hybrid: {', '.join(dict.fromkeys(hybrid))}",
+        f"{headline} · {shared} of {len(hybrid)} documents in both lists",
+        ranking=tuple(rows),
     )
 
 
@@ -356,8 +681,23 @@ def trace_steps(
     While the turn is still running (``final=False``) there is no Reply box yet.
     """
     steps: list[TraceStep] = []
+    commented = ""  # the ticket a comment was just added to, this turn
     for event in trace:
-        steps.append(_describe(event))
+        step = _describe(event)
+        if event.component == "ticketing" and event.ok:
+            words = event.detail.split()
+            if event.action == "comment" and "refused" not in words[:2]:
+                commented = words[0] if words else ""
+                step = TraceStep("Ticketing · comment", step.detail)
+            elif event.action == "list" and commented:
+                # Not a repeat: the ticket is read back so the card shows the new comment.
+                who = _detail_value(event.detail, "on_behalf")
+                step = TraceStep(
+                    "Ticketing · re-read",
+                    f"Read {commented} back so the card shows your comment"
+                    + (f", as {who}" if who else ""),
+                )
+        steps.append(step)
         for extra in (_bm25_step(event), _compare_step(event)):
             if extra is not None:
                 steps.append(extra)
@@ -367,7 +707,7 @@ def trace_steps(
         outcome = "Degraded: try again shortly"
     elif citations:
         outcome = f"Grounded answer · {len(citations)} source(s)"
-    elif any(e.component == "knowledge_base" for e in trace):
+    elif any(e.component in ("knowledge_base", "cache") for e in trace):
         outcome = "Not in the knowledge base: ticket offered"
     else:
         outcome = "Sent to you"
@@ -477,6 +817,9 @@ def trace_html(
                 f"{html.escape(step.name)}</div>"
                 f'<div class="sd-detail">{html.escape(step.detail)}</div></div>'
             )
+            if step.ranking:  # full width under its step: two columns of document ids
+                table = _ranking_html(step.ranking)
+                rows.append(f'<div class="sd-rank-wrap{cls}"{delay}>{table}</div>')
         if pending:
             rows.append('<div class="sd-link sd-link-loading"></div>' + _LOADER)
         body = "".join(rows)
@@ -484,6 +827,36 @@ def trace_html(
         '<div class="sd-card sd-trace"><div class="sd-label">Live trace</div>'
         f'<div class="sd-trace-scroll"><div>{body}</div></div></div>'
     )
+
+
+_CHANGE_TEXT = {"same": "= same", "new": "★ new"}
+
+
+def _ranking_html(rows: tuple[RankRow, ...]) -> str:
+    """The dense-vs-hybrid table: rank, each search's document, and how the hybrid moved it."""
+    if not rows:
+        return ""
+    head = (
+        '<colgroup><col style="width:22px"><col><col></colgroup>'
+        "<tr><th>#</th><th>Dense alone</th><th>Hybrid: dense + BM25</th></tr>"
+    )
+    body = []
+    for row in rows:
+        arrows = row.change.replace("up ", "▲ ").replace("down ", "▼ ")
+        change = _CHANGE_TEXT.get(row.change, arrows)
+        kind = row.change.split(" ")[0] or "none"
+        top = ' class="sd-rank-top"' if row.rank == 1 and row.change != "same" else ""
+        gone = "" if row.dense_kept else ' class="sd-rank-gone" title="Not in the hybrid list"'
+        body.append(
+            f"<tr{top}><td>{row.rank}</td><td{gone}>{html.escape(row.dense)}</td>"
+            f'<td>{html.escape(row.hybrid)} <span class="sd-chg sd-chg-{kind}">'
+            f"{html.escape(change)}</span></td></tr>"
+        )
+    legend = (
+        '<div class="sd-rank-note">▲▼ places BM25 moved it vs dense · ★ new: not in dense\'s '
+        "list · <s>struck</s>: dropped by the hybrid</div>"
+    )
+    return f'<table class="sd-rank">{head}{"".join(body)}</table>{legend}'
 
 
 def _detail_html(detail: str) -> str:
@@ -573,6 +946,53 @@ header[data-testid="stHeader"] { background: transparent; }
   background: #1f8a63; margin-right: 12px; vertical-align: middle; }
 .sd-fail .sd-dot { background: #c8553d; }
 .sd-detail { color: #1f7a58; white-space: pre-line; font-size: .93rem; line-height: 1.35; }
+.st-key-chat_panel [data-testid="stChatMessageContent"]:has([data-testid="stForm"]),
+.st-key-chat_panel [data-testid="stChatMessageContent"]:has([class*="st-key-list_"]) {
+  width: 85%; }
+.sd-snap { border: 1px solid #e3e0d8; border-radius: 10px; padding: 10px 14px;
+  background: #fbfaf7; font-size: .9rem; color: #1d1d1b; }
+.sd-snap-list .sd-trow { padding: 3px 0; }
+.sd-snap-out { margin-left: 6px; color: #1f7a58; font-weight: 600; }
+.st-key-chat_panel [data-testid="stChatMessageContent"]:has(.sd-snap) { width: 85%; }
+.sd-st { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: .74rem;
+  font-weight: 600; margin-left: 6px; vertical-align: 1px; }
+.sd-st-open { background: #e4eefb; color: #2459a8; }
+.sd-st-progress { background: #fff1d6; color: #8a5a00; }
+.sd-st-resolved { background: #dcf2e6; color: #1f7a58; }
+.sd-st-closed { background: #ecebe7; color: #6b6963; }
+.sd-trow { font-size: .92rem; color: #1d1d1b; }
+.sd-trow span:last-child { margin-left: 6px; }
+.sd-tcard { color: #1d1d1b; }
+.sd-tcard-head { font-size: 1rem; }
+.sd-tcard-sum { margin: 4px 0 6px; font-size: .95rem; }
+.sd-tcard-facts { display: flex; gap: 14px; font-size: .84rem; color: #4a4843; flex-wrap: wrap; }
+.sd-tcard-facts i { font-style: normal; color: #8a8780; margin-right: 3px; }
+.sd-tcard-label { margin: 10px 0 4px; font-size: .72rem; letter-spacing: .06em;
+  text-transform: uppercase; color: #8a8780; }
+.sd-upd { font-size: .88rem; padding: 6px 10px; border-radius: 8px; background: #f6f5f1;
+  margin-bottom: 4px; }
+.sd-upd-me { background: #eef4ff; }
+.sd-upd-none { color: #8a8780; font-style: italic; }
+.sd-rank-wrap { margin: 6px 0 2px 0; padding: 8px 12px; background: #fbfaf7;
+  border: 1px solid #ece9e1; border-radius: 10px; }
+.sd-rank { border-collapse: collapse; width: 100%; table-layout: fixed; font-size: .8rem;
+  color: #2b2a27; }
+.sd-rank th { text-align: left; font-weight: 600; color: #8a8780; font-size: .72rem;
+  text-transform: uppercase; letter-spacing: .04em; padding: 2px 10px 3px 0;
+  border-bottom: 1px solid #e3e0d8; }
+.sd-rank td { padding: 3px 10px 3px 0; border-bottom: 1px solid #f0ede6; vertical-align: top;
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; overflow-wrap: anywhere; }
+.sd-rank tr:last-child td { border-bottom: 0; }
+.sd-rank td:first-child, .sd-rank th:first-child { color: #8a8780; padding-right: 8px; }
+.sd-rank tr.sd-rank-top td { background: #fff4e5; }
+.sd-rank td.sd-rank-gone { color: #a9a69e; text-decoration: line-through; }
+.sd-chg { font-family: "Source Sans Pro", sans-serif; font-weight: 600; font-size: .76rem;
+  white-space: nowrap; }
+.sd-chg-up { color: #1f7a58; }
+.sd-chg-down { color: #b4532a; }
+.sd-chg-new { color: #6a4bb5; }
+.sd-chg-same { color: #8a8780; font-weight: 400; }
+.sd-rank-note { color: #8a8780; font-size: .74rem; margin-top: 4px; }
 .sd-link { width: 1px; height: 8px; background: #cfcdc6; margin-left: 105px; }
 .sd-empty { color: #8a8780; }
 /* live trace: steps arrive one after another for a new turn */
@@ -625,6 +1045,7 @@ header[data-testid="stHeader"] { background: transparent; }
 .sd-c-model { background: #35304a; color: #c6bdf0; }
 .sd-c-kb { background: #3a3424; color: #e8d39a; }
 .sd-c-tickets { background: #24343f; color: #a3cde8; }
+.sd-c-cache { background: #3d2a33; color: #f0b8cf; }
 .sd-audit-fail, .sd-audit-fail .sd-k { color: #f0a493; }
 .sd-audit-empty { color: #7d7b75; }
 @media (prefers-reduced-motion: reduce) {
@@ -788,15 +1209,264 @@ def run() -> None:
 
     render()  # current state at once, so nothing looks stale while a turn is processed
 
+    def next_key() -> int:
+        state.ui_round = state.get("ui_round", 0) + 1
+        return int(state.ui_round)
+
+    def draw_ticket_form(form: TicketForm, k: str) -> tuple[str, dict[str, object]] | None:
+        """The drafted ticket as an editable form; returns the action and fields on submit."""
+        draft = form.draft
+        categories = [_NOT_SET, *(c.value for c in Category)]
+        priorities = [_NOT_SET, *(p.value for p in Priority)]
+        category = draft.category.value if draft.category else None
+        priority = draft.priority.value if draft.priority else None
+        with st.form(key=f"{k}_form", border=True):
+            st.markdown("**Support ticket** · review and edit")
+            st.text_input("Your email", value=str(draft.email), disabled=True, key=f"{k}_email")
+            summary = st.text_input(
+                "Summary (one line)", value=draft.summary, max_chars=120, key=f"{k}_summary"
+            )
+            description = st.text_area(
+                "Description (add any details)",
+                value=draft.description,
+                height=120,
+                key=f"{k}_description",
+            )
+            col_c, col_p = st.columns(2)
+            with col_c:
+                chosen_c = st.selectbox(
+                    "Category",
+                    categories,
+                    index=categories.index(category or _NOT_SET),
+                    key=f"{k}_category",
+                )
+                st.caption(suggestion_caption("category", category, form.reasons))
+            with col_p:
+                chosen_p = st.selectbox(
+                    "Priority",
+                    priorities,
+                    index=priorities.index(priority or _NOT_SET),
+                    key=f"{k}_priority",
+                )
+                st.caption(suggestion_caption("priority", priority, form.reasons))
+            create_col, cancel_col = st.columns([1, 1])
+            with create_col:
+                create = st.form_submit_button(
+                    "Create ticket", type="primary", icon=":material/confirmation_number:"
+                )
+            with cancel_col:
+                cancel = st.form_submit_button("Cancel")
+        if create:
+            return "create", form_fields(summary, description, chosen_c, chosen_p)
+        if cancel:
+            return "cancel", {}
+        return None
+
+    def draw_ticket_card(ticket: Ticket, k: str) -> tuple[str, str] | None:
+        """One ticket's live status and updates, with a box to comment; returns the action."""
+        with st.container(border=True, key=f"{k}_box"):
+            st.html(ticket_card_html(ticket))
+            with st.form(key=f"{k}_form", border=False, clear_on_submit=True):
+                text = st.text_area(
+                    "Add a comment for the support team",
+                    placeholder="e.g. It also happens on my second monitor.",
+                    height=80,
+                    key=f"{k}_comment",
+                )
+                post_col, refresh_col = st.columns([1, 1])
+                with post_col:
+                    post = st.form_submit_button(
+                        "Post comment", type="primary", icon=":material/send:"
+                    )
+                with refresh_col:
+                    refresh = st.form_submit_button("Refresh status", icon=":material/refresh:")
+        if post:
+            return ("comment", text.strip()) if text.strip() else ("empty", "")
+        if refresh:
+            return "view", ""
+        return None
+
+    def draw_ticket_list(tickets: list[Ticket], k: str) -> str | None:
+        """The employee's tickets, each with an Open button; returns the id clicked."""
+        clicked = None
+        with st.container(border=True, key=k):
+            for t in tickets:
+                row_text, row_button = st.columns([5, 1], vertical_alignment="center")
+                with row_text:
+                    st.html(ticket_row_html(t))
+                with row_button:
+                    if st.button("Open", key=f"{k}_{t.id}"):
+                        clicked = t.id
+        return clicked
+
+    def draw_widget(widget: dict[str, Any], live: bool) -> tuple[str, object] | None:
+        """A message's form, card or list: interactive only on the newest one."""
+        kind, key = widget["kind"], widget.get("key", 0)
+        if not live:
+            st.html(widget_snapshot_html(widget))
+            return None
+        if kind == "form":
+            got = draw_ticket_form(widget["form"], f"ticket_{key}")
+            return None if got is None else ("form", got)
+        if kind == "card":
+            card_got = draw_ticket_card(widget["ticket"], f"card_{key}")
+            return None if card_got is None else ("card", card_got)
+        if kind == "list":
+            opened = draw_ticket_list(widget["tickets"], f"list_{key}")
+            return None if opened is None else ("list", opened)
+        st.html(widget_snapshot_html(widget))
+        return None
+
+    active = active_widget_index(state.messages)
+    action: tuple[str, object] | None = None
     with left:
         chat = st.container(border=True, height=640, key="chat_panel")
         chat.html('<div class="sd-label">SmartDesk chat</div>')
-        for turn in state.messages:
+        for i, turn in enumerate(state.messages):
             with chat.chat_message(turn["role"]):
                 st.markdown(as_markdown(turn["text"]))
                 if turn["citations"]:
                     with st.expander("Sources"):
                         st.markdown(citations_markdown(turn["citations"]))
+                widget = turn.get("widget")
+                if widget is not None:
+                    got = draw_widget(widget, live=i == active)
+                    if got is not None:
+                        action = got
+
+    def finish_action(
+        said: str | None,
+        first: TraceStep,
+        call: Callable[[], dict[str, object]],
+        apply: Callable[[dict[str, object]], str | None],
+    ) -> None:
+        """Run a form or button action and show its result on the lines below.
+
+        ``apply`` updates the anchored widget in place and returns the chat text to add
+        (None adds no line, e.g. a refresh). ``said`` is the employee's line (None: none).
+        """
+        if said is not None:
+            state.messages.append({"role": "user", "text": said, "citations": []})
+        sent_at = datetime.now()
+        try:
+            with st.spinner("Working…"):
+                data = call()
+        except httpx.HTTPError as exc:
+            _log.warning("Ticket action failed: %r", exc)
+            stale = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (
+                404,
+                409,
+            )
+            text = (
+                "That's no longer waiting (it was already done, cancelled, or the session "
+                "restarted). Ask again to start over."
+                if stale
+                else friendly_error(exc)
+            )
+            if stale and active is not None:
+                state.messages[active]["widget"] = None
+            state.messages.append({"role": "assistant", "text": text, "citations": []})
+            state.steps = [first, TraceStep("Reply", "Didn't finish: see the chat", ok=False)]
+        else:
+            parsed = [parse_event(e) for e in cast("list[object]", data.get("trace", []))]
+            trace = [e for e in parsed if e is not None]
+            line = apply(data)
+            if line is not None:
+                state.messages.append({"role": "assistant", "text": line, "citations": []})
+            state.route = cast("str | None", data.get("route"))
+            state.turn_at = datetime.now()
+            state.steps = [first, *trace_steps(trace, [])]
+            if trace:
+                state.audit = [*state.audit, AuditTurn(sent_at, said or first.detail, trace)]
+        st.rerun()
+
+    def new_line(data: dict[str, object]) -> str | None:
+        """Add the reply as a new line, with any form, card or list it carries."""
+        widget = widget_from(data, next_key())
+        state.messages.append(
+            {
+                "role": "assistant",
+                "text": widget_intro(data, cast("str", data["reply"])),
+                "citations": [],
+                "widget": widget,
+            }
+        )
+        return None
+
+    session = state.session_id
+    anchored = state.messages[active] if active is not None else None
+    if action is not None and anchored is not None and session:
+        kind, payload = action
+        w = anchored["widget"]
+        if kind == "form":
+            form_action, fields = cast("tuple[str, dict[str, object]]", payload)
+            if form_action == "create" and not (fields["summary"] and fields["description"]):
+                st.toast("Please fill in the summary and description.", icon=":material/warning:")
+            else:
+
+                def apply_form(data: dict[str, object]) -> str | None:
+                    if data.get("ticket_draft") is not None:  # e.g. Jira was down: keep editing
+                        anchored["widget"] = widget_from(data, next_key())
+                        return cast("str", data["reply"])
+                    anchored["widget"] = submitted_widget(w["form"], fields, form_action, data)
+                    return cast("str", data["reply"])
+
+                finish_action(
+                    f"Create ticket: {fields['summary']}"
+                    if form_action == "create"
+                    else "Cancel the ticket",
+                    TraceStep(
+                        "Ticket form",
+                        "Create ticket pressed" if form_action == "create" else "Cancel pressed",
+                    ),
+                    lambda: post_ticket_form(
+                        api_url(), session, form_action, fields if form_action == "create" else None
+                    ),
+                    apply_form,
+                )
+        elif kind == "card":
+            card_action, text = cast("tuple[str, str]", payload)
+            ticket: Ticket = w["ticket"]
+
+            def apply_card(data: dict[str, object]) -> str | None:
+                fresh = ticket_from(data)
+                if fresh is not None and fresh.id == ticket.id:
+                    w["ticket"] = fresh  # the card updates in place
+                return cast("str", data["reply"]) if card_action == "comment" else None
+
+            if card_action == "empty":
+                st.toast("Type a comment first.", icon=":material/warning:")
+            elif card_action == "comment":
+                finish_action(
+                    f"Comment on {ticket.id}: {text}",
+                    TraceStep("Ticket card", f"Post comment pressed on {ticket.id}"),
+                    lambda: post_ticket_action(
+                        api_url(),
+                        "comment",
+                        {"session_id": session, "ticket_id": ticket.id, "text": text},
+                    ),
+                    apply_card,
+                )
+            else:
+                st.toast(f"Refreshed {ticket.id}", icon=":material/refresh:")
+                finish_action(
+                    None,
+                    TraceStep("Ticket card", f"Refresh status pressed on {ticket.id}"),
+                    lambda: post_ticket_action(
+                        api_url(), "view", {"session_id": session, "ticket_id": ticket.id}
+                    ),
+                    apply_card,
+                )
+        elif kind == "list":
+            opened = cast("str", payload)
+            finish_action(
+                f"Open {opened}",
+                TraceStep("Ticket list", f"Open pressed on {opened}"),
+                lambda: post_ticket_action(
+                    api_url(), "view", {"session_id": session, "ticket_id": opened}
+                ),
+                new_line,
+            )
 
     prompt = st.chat_input("Ask a question, describe an issue, or check your tickets…")
     queued = state.pop("queued_demo", None)
@@ -847,18 +1517,22 @@ def run() -> None:
                     Citation.model_validate(c)
                     for c in cast("list[object]", data.get("citations", []))
                 ]
-                trace = [
-                    TraceEvent.model_validate(e)
-                    for e in cast("list[object]", data.get("trace", []))
-                ]
-                reply = cast("str", data["reply"])
+                parsed = [parse_event(e) for e in cast("list[object]", data.get("trace", []))]
+                trace = [e for e in parsed if e is not None]
+                widget = widget_from(data, next_key())
+                reply = widget_intro(data, cast("str", data["reply"]))
+                note = cache_note(trace)
+                if note:
+                    reply = f"{reply}\n\n{note}"
                 if restarted:
                     reply = f"{reply}\n\n{_SESSION_RESTARTED}"
                 working.markdown(as_markdown(reply))
                 if citations:
                     with st.expander("Sources"):
                         st.markdown(citations_markdown(citations))
-                state.messages.append({"role": "assistant", "text": reply, "citations": citations})
+                state.messages.append(
+                    {"role": "assistant", "text": reply, "citations": citations, "widget": widget}
+                )
                 state.email = cast("str | None", data.get("email"))
                 state.route = cast("str | None", data.get("route"))
                 state.turn_at = datetime.now()

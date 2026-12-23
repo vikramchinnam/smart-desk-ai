@@ -26,6 +26,8 @@ class FakeTicketing:
             status=TicketStatus.OPEN,
             summary=draft.summary,
             url=f"https://novatech.example/browse/{ticket_id}",
+            category=draft.category,
+            priority=draft.priority,
         )
         self.created[ticket_id] = (ticket, draft.email)
         return ticket
@@ -37,9 +39,7 @@ class FakeTicketing:
         (spec §9): a different or injected email simply matches nothing, and there is no
         path here that returns a ticket stamped with any other reporter.
         """
-        matches = [
-            ticket for ticket, reporter in self.created.values() if reporter == email
-        ]
+        matches = [ticket for ticket, reporter in self.created.values() if reporter == email]
         # Newest first: ids are minted sequentially, so a descending id order is insertion
         # order reversed without needing a clock.
         matches.sort(key=lambda t: self._mint_order(t.id), reverse=True)

@@ -21,14 +21,16 @@ from typing import Literal, TypeVar
 
 from pydantic import BaseModel
 
-from smartdesk.agent.answer import Answerer, Retriever
+from smartdesk.agent.answer import Answerer, AskResult, Retriever
+from smartdesk.agent.cache import AnswerStore, CachedAnswer
+from smartdesk.agent.drafter import TicketDrafter, TicketFields
 from smartdesk.agent.intents import Intent, IntentClassifier
 from smartdesk.agent.nodes import AgentDeps
 from smartdesk.models import RetrievedChunk, Ticket, TicketDraft
 from smartdesk.resilience import ServiceError
 from smartdesk.ticketing.port import TicketingPort
 
-Component = Literal["router", "assistant_model", "knowledge_base", "ticketing"]
+Component = Literal["router", "assistant_model", "knowledge_base", "ticketing", "cache"]
 
 _T = TypeVar("_T")
 
@@ -111,9 +113,39 @@ class _TracedClassifier:
         )
 
 
+class _TracedDrafter:
+    """Records the drafted category and priority; an outage is recorded as handled, since
+    the node falls back to the plain draft and the turn carries on."""
+
+    def __init__(self, inner: TicketDrafter, rec: TraceRecorder) -> None:
+        self._inner, self._rec = inner, rec
+
+    def draft(self, issue: str, history: list[tuple[str, str]]) -> TicketFields:
+        try:
+            fields = self._inner.draft(issue, history)
+        except ServiceError:
+            self._rec.record("assistant_model", "draft", "unavailable  fallback=plain")
+            raise
+        self._rec.record(
+            "assistant_model",
+            "draft",
+            _join(
+                f"category={fields.category.value if fields.category else '-'}",
+                f"priority={fields.priority.value if fields.priority else '-'}",
+                f"summary_chars={len(fields.summary)}",
+            ),
+        )
+        return fields
+
+
 class _TracedRetriever:
     def __init__(self, inner: Retriever, rec: TraceRecorder) -> None:
         self._inner, self._rec = inner, rec
+
+    @property
+    def mode(self) -> str | None:
+        """The wrapped retriever's search mode, so the answer cache keys on it."""
+        return getattr(self._inner, "mode", None)
 
     def retrieve(self, question: str, k: int = 5) -> list[RetrievedChunk]:
         mode = getattr(self._inner, "mode", None)
@@ -204,6 +236,47 @@ class _TracedPort:
         )
 
 
+class _TracedCache:
+    """Records a hit (and when the answer was stored), a store, or why the cache was skipped.
+
+    A plain miss leaves no step of its own: the search that follows shows, then the store.
+    """
+
+    def __init__(self, inner: AnswerStore, rec: TraceRecorder) -> None:
+        self._inner, self._rec = inner, rec
+
+    def get(self, question: str, mode: str | None) -> CachedAnswer | None:
+        reason = self._inner.skip_reason(question, mode)
+        if reason is not None:
+            self._rec.record("cache", "skip", _join(f"reason={reason}", _mode(mode)))
+            return None
+        hit = self._inner.get(question, mode)
+        if hit is not None:
+            answered = "yes" if hit.result.answered else "no"
+            self._rec.record(
+                "cache",
+                "hit",
+                _join(f"stored={hit.stored_at:%H:%M:%S}", _mode(mode), f"answered={answered}"),
+            )
+        return hit
+
+    def put(self, question: str, mode: str | None, result: AskResult) -> CachedAnswer | None:
+        stored = self._inner.put(question, mode, result)
+        if stored is not None:
+            self._rec.record("cache", "store", _mode(mode))
+        return stored
+
+    def skip_reason(self, question: str, mode: str | None) -> str | None:
+        return self._inner.skip_reason(question, mode)
+
+    def needs_search(self, mode: str | None) -> bool:
+        return self._inner.needs_search(mode)
+
+
+def _mode(mode: str | None) -> str:
+    return f"mode={mode}" if mode else ""
+
+
 def traced_deps(deps: AgentDeps, recorder: TraceRecorder) -> AgentDeps:
     """``deps`` with every backend wrapped so each call is recorded on ``recorder``."""
     return AgentDeps(
@@ -212,4 +285,8 @@ def traced_deps(deps: AgentDeps, recorder: TraceRecorder) -> AgentDeps:
         port=_TracedPort(deps.port, recorder),
         email_map=deps.email_map,
         classifier=_TracedClassifier(deps.classifier, recorder),
+        answer_cache=(
+            None if deps.answer_cache is None else _TracedCache(deps.answer_cache, recorder)
+        ),
+        drafter=None if deps.drafter is None else _TracedDrafter(deps.drafter, recorder),
     )

@@ -187,6 +187,24 @@
       ]
     },
     {
+      "title": "Answer cache",
+      "blurb": "Ask the same question twice: the second answer comes from the cache, with no search and no model call.",
+      "prompts": [
+        {
+          "text": "How do I reset my password?",
+          "mode": "hybrid",
+          "intent": "answer",
+          "note": "Send it twice. The second time the trace shows one Answer cache step instead of the search and the answer model.",
+          "expect": {
+            "hybrid": {
+              "answered": true,
+              "doc": "it-password-reset"
+            }
+          }
+        }
+      ]
+    },
+    {
       "title": "Tickets and everything else",
       "blurb": "The other flows. Search mode makes no difference here.",
       "prompts": [

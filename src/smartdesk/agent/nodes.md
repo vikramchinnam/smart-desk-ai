@@ -44,6 +44,10 @@ a bare "yes", a ticket number, or an email reply is read in the context SmartDes
 rather than being (mis)classified as a fresh intent. A node keeps a pending state across a
 turn simply by not writing `pending` in its return value.
 
+`answer` asks `AgentDeps.answer_cache` first (when there is one), keyed by the message and the
+retriever's search mode: on a hit it skips the search and the answer model, on a miss it
+answers and stores the result (see [`cache.md`](cache.md)).
+
 A refusal from `answer` ends by offering a ticket, so it sets `TicketOffer(question)`. On the
 next turn, a yes or a short email reply escalates the refused question (still through the
 `Confirmation` step), a no goes to `decline_offer`, and anything else clears the offer and

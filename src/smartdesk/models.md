@@ -21,7 +21,9 @@ Models:
 - `TicketDraft` — a proposed Support Ticket; `email`, `summary`, `description` mandatory —
   construction fails if any is missing (this *is* the "mandatory fields collected"
   guarantee for the later ticketing slice).
-- `Ticket`, `GoldQuestion` — used by later slices (status read; eval gold set).
+- `Ticket` — a ticket on the platform: `id`, `status`, `summary`, `url`, `comments`, and
+  `category` / `priority` when known (shown on the console's ticket card).
+- `GoldQuestion` — one entry in the eval gold set.
 
 ## Why it's shaped this way
 

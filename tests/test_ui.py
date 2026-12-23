@@ -17,7 +17,7 @@ from streamlit.testing.v1 import AppTest
 
 from smartdesk.agent.intents import Intent
 from smartdesk.agent.trace import Component, TraceEvent
-from smartdesk.models import Citation
+from smartdesk.models import Citation, Ticket
 from smartdesk.ui import streamlit_app
 from smartdesk.ui.demo_prompts import DemoPrompt
 
@@ -491,17 +491,22 @@ def test_a_compare_search_adds_a_dense_vs_hybrid_box_listing_both_rankings() -> 
         "BM25 keyword match",
         "Dense vs hybrid",
     ]
-    assert steps[2].detail == (
-        "#1 differs: dense handbook → hybrid day-one · 2 of 3 documents in both\n"
-        "Dense: handbook, day-one, faq\n"
-        "Hybrid: day-one, handbook, payday"
+    assert steps[2].detail == "BM25 changed the top result · 2 of 3 documents in both lists"
+    assert steps[2].ranking == (
+        streamlit_app.RankRow(1, "handbook", "day-one", "up 1"),
+        streamlit_app.RankRow(2, "day-one", "handbook", "down 1"),
+        streamlit_app.RankRow(3, "faq", "payday", "new", dense_kept=False),
     )
+    page = streamlit_app.trace_html(steps)
+    assert "Dense alone" in page and "▲ 1" in page and "▼ 1" in page and "★ new" in page
+    assert 'class="sd-rank-gone"' in page  # faq: dense had it, the hybrid dropped it
 
 
 def test_a_compare_search_with_the_same_top_result_says_so() -> None:
     detail = "hits=2  top=0.70  mode=compare  bm25_up=0  bm25_down=0  dense_top=a,a  hybrid_top=a,a"
     steps = streamlit_app.trace_steps([_kb_event(detail)], [], final=False)
-    assert steps[-1].detail.startswith("Same #1: a · 1 of 1 documents in both")
+    assert steps[-1].detail == "Both put a first · 1 of 1 documents in both lists"
+    assert steps[-1].ranking == (streamlit_app.RankRow(1, "a", "a", "same"),)
 
 
 def test_app_sends_hybrid_by_default_and_the_mode_the_employee_picked(
@@ -616,3 +621,326 @@ def test_clicking_a_demo_prompt_switches_the_search_mode_and_sends_it(
     assert at.session_state.search_mode == "compare"  # the selector shows the mode used
     rendered = " ".join(block.value for block in at.markdown)
     assert "Set up MFA with NovaAuth." in rendered
+
+
+def test_trace_steps_show_a_cache_hit_and_a_reused_refusal() -> None:
+    hit = streamlit_app.trace_steps(
+        [_event("cache", "hit", "stored=16:05:09  mode=hybrid  answered=yes")],
+        [Citation(doc_id="it-password-reset", title="Password Reset")],
+    )
+    assert hit[0].name == "Answer cache"
+    assert hit[0].detail == "Reused the answer saved at 16:05:09 · no search, no model call"
+    assert hit[-1].detail == "Grounded answer · 1 source(s)"
+
+    refusal = streamlit_app.trace_steps(
+        [_event("cache", "hit", "stored=16:05:09  mode=hybrid  answered=no")], []
+    )
+    assert refusal[0].detail.startswith("Reused the refusal")
+    assert refusal[-1].detail == "Not in the knowledge base: ticket offered"
+
+
+def test_a_trace_event_of_an_unknown_kind_is_skipped_not_fatal() -> None:
+    known = {
+        "at": "2026-12-22T12:00:00",
+        "component": "router",
+        "action": "route",
+        "detail": "answer",
+        "ok": True,
+    }
+    assert streamlit_app.parse_event(known) is not None
+    assert streamlit_app.parse_event({**known, "component": "something_new"}) is None
+
+
+def test_a_skipped_cache_says_why_and_a_cached_reply_is_marked_in_the_chat() -> None:
+    skipped = streamlit_app.trace_steps(
+        [_event("cache", "skip", "reason=email  mode=hybrid")], [], final=False
+    )
+    assert skipped[0].detail.startswith("Not used: messages with an email address")
+
+    compare_hit = [_event("cache", "hit", "stored=16:05:09  mode=compare  answered=yes")]
+    assert (
+        "searched only for the comparison" in streamlit_app.trace_steps(compare_hit, [])[0].detail
+    )
+    assert "fresh search" in (streamlit_app.cache_note(compare_hit) or "")
+
+    hit = [_event("cache", "hit", "stored=16:05:09  mode=hybrid  answered=yes")]
+    assert streamlit_app.cache_note(hit) == (
+        "_⚡ From the answer cache (saved at 16:05:09): no search, no model call._"
+    )
+    assert streamlit_app.cache_note(skipped and []) is None
+
+
+def test_form_helpers_show_why_and_send_not_set_as_empty() -> None:
+    reasons = {"priority": "can't work"}
+    assert streamlit_app.suggestion_caption("priority", "High", reasons) == (
+        "Suggested High: can't work"
+    )
+    assert streamlit_app.suggestion_caption("category", None, reasons).startswith("Not inferred")
+    assert streamlit_app.form_fields(" S ", " D ", "Not set", "Low") == {
+        "summary": "S",
+        "description": "D",
+        "category": None,
+        "priority": "Low",
+    }
+    assert streamlit_app.ticket_form_from({"reply": "x"}, 1) is None
+
+
+def test_a_drafted_ticket_shows_as_a_form_and_create_posts_the_edits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draft = {
+        "email": "arjun.mehta@novatech.example",
+        "summary": "Monitor flickering",
+        "description": "The employee's monitor flickers.",
+        "category": "IT",
+        "priority": "Medium",
+    }
+    final = {
+        "session_id": "sess-1",
+        "reply": "I'll raise this support ticket: ...",
+        "citations": [],
+        "ticket_draft": draft,
+        "draft_reasons": {"category": "hardware fault"},
+    }
+    _patch_stream(monkeypatch, lambda _p: _ndjson(final))
+    posted: list[dict[str, object]] = []
+
+    class _Resp:
+        def raise_for_status(self) -> None: ...
+
+        def json(self) -> dict[str, object]:
+            return {"session_id": "sess-1", "reply": "Done — I've created ticket SD-14."}
+
+    def fake_post(url: str, json: dict[str, object], timeout: float) -> _Resp:  # noqa: A002
+        posted.append({"url": url, **json})
+        return _Resp()
+
+    monkeypatch.setattr(streamlit_app.httpx, "post", fake_post)
+    at = AppTest.from_file(_APP, default_timeout=15).run()
+    at.chat_input[0].set_value("my monitor flickers, raise a ticket").run()
+
+    assert not at.exception
+    assert at.text_input(key="ticket_1_summary").value == "Monitor flickering"
+    assert at.selectbox(key="ticket_1_priority").value == "Medium"
+    assert any("Suggested IT: hardware fault" in c.value for c in at.caption)
+    rendered = " ".join(block.value for block in at.markdown)
+    assert "nothing is created until you press" in rendered  # the text draft is replaced
+
+    at.selectbox(key="ticket_1_priority").set_value("High")
+    at.text_area(key="ticket_1_description").input("Flickers on the dock since Monday.")
+    [create] = [b for b in at.button if b.label == "Create ticket"]
+    create.click().run()
+
+    assert not at.exception
+    assert posted == [
+        {
+            "url": "http://localhost:8000/chat/ticket",
+            "session_id": "sess-1",
+            "action": "create",
+            "fields": {
+                "summary": "Monitor flickering",
+                "description": "Flickers on the dock since Monday.",
+                "category": "IT",
+                "priority": "High",
+            },
+        }
+    ]
+    assert "Done — I've created ticket SD-14." in " ".join(b.value for b in at.markdown)
+    msgs = at.session_state.messages
+    # The form stays where it was, collapsed to what was sent; the result is on the lines below.
+    [anchor] = [i for i, m in enumerate(msgs) if m.get("widget")]
+    assert msgs[anchor]["widget"]["kind"] == "done"
+    assert msgs[anchor]["widget"]["outcome"] == "Created SD-14"
+    assert [m["text"] for m in msgs[anchor + 1 :]] == [
+        "Create ticket: Monitor flickering",
+        "Done — I've created ticket SD-14.",
+    ]
+
+
+def test_trace_names_the_ticket_drafter_and_the_form_confirmation() -> None:
+    steps = streamlit_app.trace_steps(
+        [
+            _event("router", "route", "confirm  via=form"),
+            _event("assistant_model", "draft", "category=IT  priority=High  summary_chars=43"),
+        ],
+        [],
+        final=False,
+    )
+    assert steps[0].detail == "Ticket form submitted: your click is the confirmation"
+    assert (steps[1].name, steps[1].detail) == (
+        "Ticket drafter",
+        "Wrote the summary and description · IT issue · High priority",
+    )
+    fallback = streamlit_app.trace_steps(
+        [_event("assistant_model", "draft", "unavailable  fallback=plain")], [], final=False
+    )
+    assert fallback[0].detail.startswith("Unavailable")
+
+
+def _ticket(id_: str, status: str = "Open", comments: list[str] | None = None) -> dict:
+    return {
+        "id": id_,
+        "status": status,
+        "summary": f"Summary of {id_}",
+        "url": f"https://jira.example/browse/{id_}",
+        "comments": comments or [],
+        "category": "IT",
+        "priority": "High",
+    }
+
+
+def _patch_post(
+    monkeypatch: pytest.MonkeyPatch, respond: Callable[[str, dict], dict]
+) -> list[tuple[str, dict]]:
+    calls: list[tuple[str, dict]] = []
+
+    class _Resp:
+        def __init__(self, body: dict) -> None:
+            self._body = body
+
+        def raise_for_status(self) -> None: ...
+
+        def json(self) -> dict:
+            return self._body
+
+    def fake_post(url: str, json: dict, timeout: float) -> _Resp:  # noqa: A002
+        calls.append((url, json))
+        return _Resp(respond(url, json))
+
+    monkeypatch.setattr(streamlit_app.httpx, "post", fake_post)
+    return calls
+
+
+def test_ticket_card_html_shows_status_facts_and_who_said_what() -> None:
+    page = streamlit_app.ticket_card_html(
+        Ticket.model_validate(
+            _ticket(
+                "SD-14",
+                "In Progress",
+                ["We are sending a new cable.", "Reply from a@novatech.example: Thanks!"],
+            )
+        )
+    )
+    assert "sd-st-progress" in page and "In Progress" in page
+    assert "<i>Category</i> IT" in page and "<i>Priority</i> High" in page
+    assert "<b>Support team</b> We are sending a new cable." in page
+    assert "<b>You</b> Thanks!" in page
+    empty = streamlit_app.ticket_card_html(Ticket.model_validate(_ticket("SD-1")))
+    assert "No updates yet." in empty
+
+
+def test_a_ticket_card_posts_a_comment_and_shows_the_updated_ticket(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    final = {
+        "session_id": "sess-1",
+        "reply": "Here's your ticket:\n...",
+        "ticket_view": _ticket("SD-14"),
+    }
+    _patch_stream(monkeypatch, lambda _p: _ndjson(final))
+    posted = _patch_post(
+        monkeypatch,
+        lambda url, body: {
+            "session_id": "sess-1",
+            "reply": "Sent — I've added your comment to SD-14.",
+            "ticket_view": _ticket("SD-14", comments=[f"Reply from me@x.example: {body['text']}"]),
+        },
+    )
+    at = AppTest.from_file(_APP, default_timeout=15).run()
+    at.chat_input[0].set_value("what's the status of my ticket?").run()
+
+    assert not at.exception
+    assert any("SD-14" in h.value and "sd-st-open" in h.value for h in at.get("html"))
+    round_ = at.session_state.ui_round
+    at.text_area(key=f"card_{round_}_comment").input("Still flickering.")
+    [post] = [b for b in at.button if b.label == "Post comment"]
+    post.click().run()
+
+    assert not at.exception
+    assert posted == [
+        (
+            "http://localhost:8000/chat/ticket/comment",
+            {"session_id": "sess-1", "ticket_id": "SD-14", "text": "Still flickering."},
+        )
+    ]
+    assert "Sent — I've added your comment to SD-14." in " ".join(b.value for b in at.markdown)
+    msgs = at.session_state.messages
+    # One card, still where it was and updated in place; the comment and reply come after it.
+    [anchor] = [i for i, m in enumerate(msgs) if m.get("widget")]
+    assert msgs[anchor]["widget"]["ticket"].comments[-1].endswith("Still flickering.")
+    assert [m["text"] for m in msgs[anchor + 1 :]] == [
+        "Comment on SD-14: Still flickering.",
+        "Sent — I've added your comment to SD-14.",
+    ]
+
+
+def test_a_ticket_list_opens_the_ticket_clicked(monkeypatch: pytest.MonkeyPatch) -> None:
+    final = {
+        "session_id": "sess-1",
+        "reply": "You have 2 tickets...",
+        "ticket_choices": [_ticket("SD-2"), _ticket("SD-1", "Resolved")],
+    }
+    _patch_stream(monkeypatch, lambda _p: _ndjson(final))
+    posted = _patch_post(
+        monkeypatch,
+        lambda url, body: {
+            "session_id": "sess-1",
+            "reply": "Here's SD-1.",
+            "ticket_view": _ticket("SD-1"),
+        },
+    )
+    at = AppTest.from_file(_APP, default_timeout=15).run()
+    at.chat_input[0].set_value("status").run()
+
+    rendered = " ".join(b.value for b in at.markdown)
+    assert "You have 2 tickets. Open one below" in rendered
+    round_ = at.session_state.ui_round
+    at.button(key=f"list_{round_}_SD-1").click().run()
+
+    assert not at.exception
+    assert posted == [
+        ("http://localhost:8000/chat/ticket/view", {"session_id": "sess-1", "ticket_id": "SD-1"})
+    ]
+    msgs = at.session_state.messages
+    kinds = [(m["widget"]["kind"] if m.get("widget") else None) for m in msgs]
+    assert kinds[-3:] == ["list", None, "card"]  # the list stays; "Open SD-1"; the card below
+    assert msgs[-2]["text"] == "Open SD-1" and msgs[-1]["widget"]["ticket"].id == "SD-1"
+    assert not [b for b in at.button if b.key == f"list_{round_}_SD-1"]  # older list: read-only
+
+
+def test_only_the_newest_widget_is_live_and_older_ones_become_snapshots() -> None:
+    card = {"kind": "card", "key": 2, "ticket": Ticket.model_validate(_ticket("SD-1"))}
+    listed = {"kind": "list", "key": 1, "tickets": [Ticket.model_validate(_ticket("SD-1"))]}
+    done = {
+        "kind": "done",
+        "summary": "S",
+        "category": "IT",
+        "priority": None,
+        "outcome": "Created SD-9",
+    }
+    msgs = [
+        {"text": "a", "widget": listed},
+        {"text": "b", "widget": card},
+        {"text": "c", "widget": done},
+        {"text": "d"},
+    ]
+    assert streamlit_app.active_widget_index(msgs) == 1  # a submitted form is never live
+    assert streamlit_app.active_widget_index([{"text": "x"}]) is None
+    assert "Created SD-9" in streamlit_app.widget_snapshot_html(done)
+    assert "SD-1" in streamlit_app.widget_snapshot_html(listed)
+    assert "Updates" in streamlit_app.widget_snapshot_html(card)
+
+
+def test_a_comment_then_its_read_back_are_labelled_as_two_different_steps() -> None:
+    steps = streamlit_app.trace_steps(
+        [
+            _event("router", "route", "comment  via=form"),
+            _event("ticketing", "comment", "SD-15  on_behalf=a@x.example"),
+            _event("ticketing", "list", "tickets=2  on_behalf=a@x.example"),
+        ],
+        [],
+    )
+    assert [(s.name, s.detail) for s in steps[1:3]] == [
+        ("Ticketing · comment", "Reply added to SD-15, as a@x.example"),
+        ("Ticketing · re-read", "Read SD-15 back so the card shows your comment, as a@x.example"),
+    ]

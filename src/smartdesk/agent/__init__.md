@@ -13,6 +13,8 @@ offers a Support Ticket (Escalation).
 | [`prompts.py`](prompts.md) | the strict grounded-answering system prompt + context formatting |
 | [`escalate.py`](escalate.md) | human-in-the-loop ticket creation (`confirm_and_create`) |
 | [`status.py`](status.md) | ticket status read: single-email lookup + rendering (`lookup_tickets`, `render_status`) |
+| [`drafter.py`](drafter.md) | ticket drafter: summary, description, category and priority from the conversation (`OpenAITicketDrafter`) |
+| [`cache.py`](cache.md) | answer cache: reuse a knowledge-base answer to a repeated question (`AnswerCache`) |
 
 ## Walking-skeleton scope
 

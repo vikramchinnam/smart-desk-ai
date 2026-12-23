@@ -26,18 +26,19 @@ import queue
 import threading
 import uuid
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from smartdesk.agent.conversation import Conversation, Reply
+from smartdesk.agent.cache import AnswerCache
+from smartdesk.agent.conversation import Conversation, NoDraftError, Reply, TicketEdits
 from smartdesk.agent.trace import TraceEvent
 from smartdesk.config import Settings, get_settings
-from smartdesk.models import Citation
+from smartdesk.models import Citation, Ticket, TicketDraft
 from smartdesk.retrieval.switch import SearchMode
-from smartdesk.wiring import build_conversation
+from smartdesk.wiring import build_answer_cache, build_conversation
 
 ConversationFactory = Callable[[], Conversation]
 
@@ -63,6 +64,50 @@ class ChatResponse(BaseModel):
     email: str | None = None
     route: str | None = None
     trace: list[TraceEvent] = []
+    ticket_draft: TicketDraft | None = None
+    """A ticket awaiting confirmation: show it as a form and submit it to ``/chat/ticket``."""
+    draft_reasons: dict[str, str] = {}
+    ticket_view: Ticket | None = None
+    """One ticket this turn opened: show it as a card (comments go to ``/chat/ticket/comment``)."""
+    ticket_choices: list[Ticket] = []
+    """Tickets listed to choose from (open one with ``/chat/ticket/view``)."""
+
+    @classmethod
+    def of(cls, session_id: str, conversation: Conversation, reply: Reply) -> "ChatResponse":
+        return cls(
+            session_id=session_id,
+            reply=reply.text,
+            citations=reply.citations,
+            email=conversation.email,
+            route=reply.route,
+            trace=reply.trace,
+            ticket_draft=reply.ticket_draft,
+            draft_reasons=reply.draft_reasons,
+            ticket_view=reply.ticket_view,
+            ticket_choices=reply.ticket_choices,
+        )
+
+
+class TicketViewRequest(BaseModel):
+    """Open one of the session's own tickets (a list's Open or a card's Refresh button)."""
+
+    session_id: str
+    ticket_id: str = Field(min_length=1)
+
+
+class TicketCommentRequest(TicketViewRequest):
+    """Add the employee's comment to one of their own tickets (a card's Post comment)."""
+
+    text: str = Field(min_length=1, max_length=5000)
+
+
+class TicketFormRequest(BaseModel):
+    """The ticket form, submitted: create the drafted ticket with these fields, or cancel."""
+
+    session_id: str
+    action: Literal["create", "cancel"]
+    fields: TicketEdits | None = None
+    """Required to create; the reporter email always stays the session's."""
 
 
 class _SessionRegistry:
@@ -139,14 +184,55 @@ def create_app(factory: ConversationFactory) -> FastAPI:
             reply = _send(conversation, request)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
-        return ChatResponse(
-            session_id=session_id,
-            reply=reply.text,
-            citations=reply.citations,
-            email=conversation.email,
-            route=reply.route,
-            trace=reply.trace,
-        )
+        return ChatResponse.of(session_id, conversation, reply)
+
+    @app.post("/chat/ticket", response_model=ChatResponse)
+    def chat_ticket(request: TicketFormRequest) -> ChatResponse:
+        """Create (or cancel) the ticket drafted in this session, from its form.
+
+        Pressing *Create ticket* is the employee's explicit confirmation, the same
+        human-in-the-loop step as replying "yes"; nothing is created any other way.
+        409 if no draft is waiting (already created, cancelled, or the chat moved on).
+        """
+        try:
+            session_id, conversation = registry.resolve(request.session_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Unknown session_id.") from None
+        if request.action == "create" and request.fields is None:
+            raise HTTPException(status_code=422, detail="Creating a ticket needs its fields.")
+        edits = request.fields if request.action == "create" else None
+        try:
+            reply = conversation.submit_ticket(edits)
+        except NoDraftError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+        return ChatResponse.of(session_id, conversation, reply)
+
+    @app.post("/chat/ticket/view", response_model=ChatResponse)
+    def chat_ticket_view(request: TicketViewRequest) -> ChatResponse:
+        """Show one of the employee's own tickets with its live status and updates."""
+        try:
+            session_id, conversation = registry.resolve(request.session_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Unknown session_id.") from None
+        reply = conversation.view_ticket(request.ticket_id)
+        return ChatResponse.of(session_id, conversation, reply)
+
+    @app.post("/chat/ticket/comment", response_model=ChatResponse)
+    def chat_ticket_comment(request: TicketCommentRequest) -> ChatResponse:
+        """Add a comment to one of the employee's own tickets, then show it again.
+
+        Pressing *Post comment* is the explicit confirmation. Ownership is checked in code
+        by the ticketing adapter; someone else's ticket gets the same reply as a missing one.
+        """
+        try:
+            session_id, conversation = registry.resolve(request.session_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail="Unknown session_id.") from None
+        try:
+            reply = conversation.comment_on_ticket(request.ticket_id, request.text)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        return ChatResponse.of(session_id, conversation, reply)
 
     @app.post("/chat/stream")
     def chat_stream(request: ChatRequest) -> StreamingResponse:
@@ -173,14 +259,7 @@ def create_app(factory: ConversationFactory) -> FastAPI:
                         json.dumps({"type": "event", "event": e.model_dump(mode="json")})
                     ),
                 )
-                final = ChatResponse(
-                    session_id=session_id,
-                    reply=reply.text,
-                    citations=reply.citations,
-                    email=conversation.email,
-                    route=reply.route,
-                    trace=reply.trace,
-                )
+                final = ChatResponse.of(session_id, conversation, reply)
                 lines.put(json.dumps({"type": "reply", **final.model_dump(mode="json")}))
             except Exception:  # noqa: BLE001 - reported to the client as the stream's last line
                 _log.exception("Streamed turn failed")  # the details stay in the server log
@@ -218,11 +297,14 @@ def _production_factory() -> ConversationFactory:
     on the first request rather than crashing the server at startup.
     """
     settings_cache: list[Settings] = []  # one-slot cache; populated on first call
+    # One answer cache for every session: a knowledge-base answer doesn't depend on who asks.
+    answer_cache: list[AnswerCache | None] = []
 
     def factory() -> Conversation:
         if not settings_cache:
             settings_cache.append(get_settings())
-        return build_conversation(settings_cache[0])
+            answer_cache.append(build_answer_cache(settings_cache[0]))
+        return build_conversation(settings_cache[0], answer_cache=answer_cache[0])
 
     return factory
 
