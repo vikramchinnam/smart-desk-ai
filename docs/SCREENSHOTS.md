@@ -43,33 +43,39 @@ ticket instead of guessing. *Rubric: confidence / escalation logic, no hallucina
 
 The email is mandatory and not yet known in this session, so SmartDesk asks for it.
 
-![The ticket draft awaiting confirmation](screenshots/05-ticket-confirmation.png)
+![The ticket draft as an editable form](screenshots/05-ticket-confirmation.png)
 
-The draft (reporter email, summary, description) is shown and nothing is created until the
-employee says yes. *Rubric: human-in-the-loop confirmation.*
+The ticket drafter writes the summary, description, category and priority from the
+conversation, with a reason for each suggestion. They appear as an editable form in the chat,
+and nothing is created until the employee presses **Create ticket**.
+*Rubric: mandatory and recommended ticket fields, human-in-the-loop confirmation.*
 
 ![Ticket created in Jira with its ID and link](screenshots/06-ticket-created.png)
 
-The ticket is created in Jira on behalf of the employee's email, and the reply gives the
-ticket ID and a link. *Rubric: external API integration, post-creation feedback.*
+The ticket is created in Jira on behalf of the employee's email. The form collapses in place
+to what was sent and its outcome, and the reply below gives the ticket ID and a link. *Rubric: external API integration, post-creation feedback.*
 
 ![The email is remembered for a second ticket](screenshots/07-email-remembered.png)
 
-A second request in the same session goes straight to a draft: the email is not asked for
-again. *Rubric: multi-turn context.*
+A second request in the same session goes straight to the ticket form: the email is not
+asked for again. *Rubric: multi-turn context.*
 
 ## Flow C — ticket status
 
 ![Several tickets listed for selection](screenshots/08-status-list.png)
 
 "What's the status of my tickets?" reads the employee's tickets live from Jira, scoped to the
-session's email. With more than one, SmartDesk lists them and asks which to open.
+session's email. With more than one, SmartDesk lists them, each with its status and an
+**Open** button (replying with the number works too).
 *Rubric: status retrieval via API, multiple-ticket handling.*
 
-![The chosen ticket's details](screenshots/09-status-detail.png)
+![The ticket card with a comment posted](screenshots/09-status-detail.png)
 
-Replying "1" opens that ticket: status, summary and link (and any updates from the support
-team, when there are some).
+Open shows the ticket card: status, summary, category, priority, a Jira link and the updates
+(the employee's own comments marked "You"). **Post comment** adds a comment to the ticket in
+Jira, ownership-checked, and the click is the confirmation. The comment and SmartDesk's reply
+follow on the next lines while the card updates in place. The trace shows the comment write,
+then the ticket read back. *Rubric: status with comments, updating an existing ticket.*
 
 ![No tickets for this email](screenshots/10-status-no-tickets.png)
 
