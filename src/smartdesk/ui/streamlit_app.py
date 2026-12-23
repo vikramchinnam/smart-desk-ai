@@ -238,10 +238,28 @@ def cache_note(trace: list[TraceEvent]) -> str | None:
     return None
 
 
-_SESSION_RESTARTED = (
-    "_Your earlier session had ended, so I started a new one. If you'd shared your email, "
-    "please share it again._"
-)
+# Why the backend no longer knew this browser's session (its ``X-Session-Ended`` header), and
+# what to tell the Employee once a new session has been started.
+_SESSION_ENDED_HEADER = "X-Session-Ended"
+_SESSION_RESTARTED = {
+    "expired": "_Your earlier session had expired after being idle, so I started a new one. "
+    "If you'd shared your email, please share it again._",
+    "evicted": "_Your earlier session was closed to make room for others, so I started a new "
+    "one. If you'd shared your email, please share it again._",
+    "unknown": "_Your earlier session had ended, so I started a new one. If you'd shared your "
+    "email, please share it again._",
+}
+_SESSION_TRACE = {
+    "expired": "Earlier session expired (idle past the time-to-live): started a new one",
+    "evicted": "Earlier session closed (session limit reached): started a new one",
+    "unknown": "Earlier session unknown (backend restarted): started a new one",
+}
+
+
+def session_end_reason(exc: httpx.HTTPStatusError) -> str:
+    """Why the backend answered 404 for a session id: expired, evicted or unknown."""
+    reason = exc.response.headers.get(_SESSION_ENDED_HEADER, "unknown")
+    return reason if reason in _SESSION_RESTARTED else "unknown"
 
 
 def send_turn(
@@ -252,12 +270,13 @@ def send_turn(
     *,
     search_mode: str | None = None,
     outage: str | None = None,
-) -> tuple[dict[str, object], bool]:
+) -> tuple[dict[str, object], str | None]:
     """Send one turn; if the backend no longer knows the session, start a new one and resend.
 
-    The backend forgets every session when it restarts, and answers an old session id with
-    404 before running anything, so resending the message without the id is safe. Returns
-    the reply and whether a new session had to be started.
+    The backend forgets a session when it expires, is evicted under the session cap, or the
+    backend restarts, and answers the old id with 404 before running anything, so resending
+    the message without the id is safe. Returns the reply and, if a new session had to be
+    started, why the old one ended (``expired``, ``evicted`` or ``unknown``).
 
     Raises:
         httpx.HTTPError, StreamError: as :func:`post_chat_stream`, for any other failure.
@@ -266,14 +285,15 @@ def send_turn(
         reply = post_chat_stream(
             base_url, message, session_id, on_event, search_mode=search_mode, outage=outage
         )
-        return reply, False
+        return reply, None
     except httpx.HTTPStatusError as exc:
         if session_id is None or exc.response.status_code != 404:
             raise
+        ended = session_end_reason(exc)
     reply = post_chat_stream(
         base_url, message, None, on_event, search_mode=search_mode, outage=outage
     )
-    return reply, True
+    return reply, ended
 
 
 DRAFT_INTRO = (
@@ -368,6 +388,58 @@ def post_clear_cache(base_url: str, *, timeout: float = 15.0) -> int:
     response = httpx.post(f"{base_url}/cache/clear", timeout=timeout)
     response.raise_for_status()
     return int(response.json().get("cleared", 0))
+
+
+def get_session_stats(base_url: str, *, timeout: float = 5.0) -> dict[str, int]:
+    """The backend's session limits and counts (``GET /sessions``).
+
+    Raises:
+        httpx.HTTPError: on a transport failure or a non-2xx status.
+    """
+    response = httpx.get(f"{base_url}/sessions", timeout=timeout)
+    response.raise_for_status()
+    stats: dict[str, int] = response.json()
+    return stats
+
+
+def post_session_limits(
+    base_url: str, ttl_seconds: int, max_sessions: int, *, timeout: float = 5.0
+) -> dict[str, int]:
+    """Change the backend's session limits while it runs; returns the new stats.
+
+    Raises:
+        httpx.HTTPError: on a transport failure or a non-2xx status.
+    """
+    response = httpx.post(
+        f"{base_url}/sessions/limits",
+        json={"ttl_seconds": ttl_seconds, "max_sessions": max_sessions},
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    stats: dict[str, int] = response.json()
+    return stats
+
+
+def duration_text(seconds: int) -> str:
+    """A time-to-live in plain words: "never", "45 s", "2 min", "1 h 30 min"."""
+    if seconds <= 0:
+        return "never"
+    if seconds < 60:
+        return f"{seconds} s"
+    minutes, secs = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    parts = ([f"{hours} h"] if hours else []) + ([f"{minutes} min"] if minutes else [])
+    parts += [f"{secs} s"] if secs else []
+    return " ".join(parts)
+
+
+def session_stats_text(stats: dict[str, int]) -> str:
+    """One line for the drills panel: what is live and what has ended since the start."""
+    return (
+        f"**{stats['active']}** of {stats['max_sessions']} sessions live · idle expiry "
+        f"{duration_text(stats['ttl_seconds'])} · {stats['expired']} expired, "
+        f"{stats['evicted']} closed for room since the backend started"
+    )
 
 
 # The outage drills the console offers: (label, what the audience will see).
@@ -1406,6 +1478,40 @@ def run() -> None:
             ),
         ]
 
+    def refresh_sessions() -> None:
+        """Resilience drills: re-read the backend's session limits and counts."""
+        try:
+            state.session_stats = get_session_stats(api_url())
+        except httpx.HTTPError as exc:
+            _log.warning("Reading the session limits failed: %r", exc)
+            state.session_stats = None
+
+    def apply_session_limits() -> None:
+        """Resilience drills: apply the time-to-live and cap typed in, and say so."""
+        ttl, cap = int(state.session_ttl_input), int(state.session_cap_input)
+        pressed = TraceStep("Resilience drills", "Apply session limits pressed")
+        try:
+            stats = post_session_limits(api_url(), ttl, cap)
+        except httpx.HTTPError as exc:
+            _log.warning("Changing the session limits failed: %r", exc)
+            st.toast(friendly_error(exc), icon=":material/error:")
+            state.steps = [pressed, TraceStep("Sessions", "Couldn't change the limits", ok=False)]
+            return
+        state.session_stats = stats
+        st.toast(
+            f"Sessions: idle expiry {duration_text(ttl)}, at most {cap}",
+            icon=":material/timer:",
+        )
+        state.steps = [
+            pressed,
+            TraceStep(
+                "Sessions",
+                f"Idle expiry {duration_text(ttl)}, at most {cap} live: "
+                f"{stats['active']} live now, {stats['expired']} expired, "
+                f"{stats['evicted']} closed for room",
+            ),
+        ]
+
     def queue_demo(prompt: DemoPrompt) -> None:
         """A demo prompt was clicked: switch the search mode, and send it on this rerun."""
         if prompt.mode:
@@ -1413,6 +1519,47 @@ def run() -> None:
         state.queued_demo = prompt
         # A popover under a new key starts closed: the panel shuts so the reply is in view.
         state.demo_round = state.get("demo_round", 0) + 1
+
+    def draw_session_limits() -> None:
+        """The drills panel's session limits: what's live, and a TTL and cap to try."""
+        st.markdown("**Session limits**")
+        st.caption(
+            "Each browser tab is a session on the backend. An idle session expires, and past "
+            "the cap the least recently used is closed. To see it: set the idle expiry to "
+            "30 s, wait, then send a message; or set the cap to 1 and chat from a second tab. "
+            "Applies to every session until the backend restarts."
+        )
+        if "session_stats" not in state:
+            refresh_sessions()
+        stats = state.session_stats
+        if stats is None:
+            st.caption("Couldn't read the session limits from the backend.")
+            st.button("Retry", key="session_refresh_retry", on_click=refresh_sessions)
+            return
+        state.setdefault("session_ttl_input", stats["ttl_seconds"])
+        state.setdefault("session_cap_input", stats["max_sessions"])
+        st.markdown(session_stats_text(stats))
+        ttl_col, cap_col = st.columns(2)
+        ttl_col.number_input(
+            "Idle expiry (seconds, 0 = never)",
+            min_value=0,
+            step=30,
+            key="session_ttl_input",
+        )
+        cap_col.number_input("Max sessions", min_value=1, step=1, key="session_cap_input")
+        apply_col, refresh_col = st.columns(2)
+        apply_col.button(
+            "Apply limits",
+            icon=":material/timer:",
+            key="session_apply",
+            on_click=apply_session_limits,
+        )
+        refresh_col.button(
+            "Refresh",
+            icon=":material/refresh:",
+            key="session_refresh",
+            on_click=refresh_sessions,
+        )
 
     def draw_toolbar(busy: bool) -> str:
         """The demo prompts and the search-mode switch; returns the chosen mode. ``busy``
@@ -1470,6 +1617,7 @@ def run() -> None:
                 key="clear_cache",
                 on_click=clear_answer_cache,
             )
+            draw_session_limits()
         st.html('<span class="sd-toolbar-label">Knowledge-base search</span>', width="content")
         chosen = st.segmented_control(
             "Knowledge-base search",
@@ -1668,7 +1816,7 @@ def run() -> None:
             )
             text = (
                 "That's no longer waiting (it was already done, cancelled, or the session "
-                "restarted). Ask again to start over."
+                "ended). Ask again to start over."
                 if stale
                 else friendly_error(exc)
             )
@@ -1828,7 +1976,7 @@ def run() -> None:
             working = st.empty()
             working.markdown("_Working…_")
             try:
-                data, restarted = send_turn(
+                data, ended = send_turn(
                     api_url(),
                     prompt,
                     state.session_id,
@@ -1866,8 +2014,8 @@ def run() -> None:
                 note = cache_note(trace)
                 if note:
                     reply = f"{reply}\n\n{note}"
-                if restarted:
-                    reply = f"{reply}\n\n{_SESSION_RESTARTED}"
+                if ended is not None:
+                    reply = f"{reply}\n\n{_SESSION_RESTARTED[ended]}"
                 status = turn_status(trace, citations)
                 with working.container():
                     show_text(reply, status)
@@ -1887,9 +2035,12 @@ def run() -> None:
                 state.email = cast("str | None", data.get("email"))
                 state.route = cast("str | None", data.get("route"))
                 state.turn_at = datetime.now()
-                state.steps = [first, *trace_steps(trace, citations)]
+                restart = [] if ended is None else [TraceStep("Session", _SESSION_TRACE[ended])]
+                state.steps = [first, *restart, *trace_steps(trace, citations)]
                 if trace:
                     state.audit = [*state.audit, AuditTurn(sent_at, prompt, trace)]
+                if ended is not None and "session_stats" in state:
+                    refresh_sessions()  # the drills panel's counts just changed
                 render(animate_from=shown)  # the steps already shown stay; the Reply fades in
         # Redraw once the turn is over, so the toolbar locked for it unlocks again.
         time.sleep(_UNLOCK_DELAY)

@@ -23,6 +23,34 @@ from smartdesk.ui.demo_prompts import DemoPrompt
 
 _APP = str(Path(streamlit_app.__file__))
 
+_STATS = {"ttl_seconds": 3600, "max_sessions": 500, "active": 2, "expired": 0, "evicted": 0}
+
+
+class _JsonResponse:
+    """Stands in for an ``httpx.Response`` with a JSON body."""
+
+    def __init__(self, body: dict[str, object]) -> None:
+        self._body = body
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> dict[str, object]:
+        return self._body
+
+
+@pytest.fixture(autouse=True)
+def _session_stats(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The drills panel reads ``GET /sessions``; answer it here so no test reaches a backend."""
+    calls: list[str] = []
+
+    def fake_get(url: str, timeout: float) -> _JsonResponse:
+        calls.append(url)
+        return _JsonResponse(dict(_STATS))
+
+    monkeypatch.setattr(streamlit_app.httpx, "get", fake_get)
+    return calls
+
 
 def test_citations_markdown_empty_when_no_citations() -> None:
     assert streamlit_app.citations_markdown([]) == ""
@@ -526,11 +554,10 @@ def test_app_sends_hybrid_by_default_and_the_mode_the_employee_picked(
 # -- graceful failure --------------------------------------------------------------------
 
 
-def _status_error(code: int) -> httpx.HTTPStatusError:
+def _status_error(code: int, headers: dict[str, str] | None = None) -> httpx.HTTPStatusError:
     request = httpx.Request("POST", "http://localhost:8000/chat/stream")
-    return httpx.HTTPStatusError(
-        f"{code}", request=request, response=httpx.Response(code, request=request)
-    )
+    response = httpx.Response(code, request=request, headers=headers)
+    return httpx.HTTPStatusError(f"{code}", request=request, response=response)
 
 
 @pytest.mark.parametrize(
@@ -554,12 +581,13 @@ def test_friendly_error_explains_each_failure_in_plain_words(exc: Exception, phr
 class _StatusStream(_FakeStream):
     """A streaming response that fails with ``code`` when its status is checked."""
 
-    def __init__(self, code: int) -> None:
+    def __init__(self, code: int, headers: dict[str, str] | None = None) -> None:
         super().__init__([])
         self._code = code
+        self._headers = headers
 
     def raise_for_status(self) -> None:
-        raise _status_error(self._code)
+        raise _status_error(self._code, self._headers)
 
 
 def test_app_starts_a_new_session_when_the_old_one_has_expired(
@@ -589,6 +617,100 @@ def test_app_starts_a_new_session_when_the_old_one_has_expired(
     assert at.session_state.session_id == "new"
     last = at.session_state.messages[-1]["text"]
     assert last.startswith("reply 3") and "started a new one" in last
+
+
+@pytest.mark.parametrize(
+    ("header", "phrase", "step"),
+    [
+        ("expired", "expired after being idle", "idle past the time-to-live"),
+        ("evicted", "closed to make room", "session limit reached"),
+        (None, "had ended", "backend restarted"),
+    ],
+)
+def test_app_says_why_the_old_session_ended(
+    monkeypatch: pytest.MonkeyPatch, header: str | None, phrase: str, step: str
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def fake_stream(method: str, url: str, json: dict, timeout: float) -> _FakeStream:  # noqa: A002
+        calls.append(json)
+        if json.get("session_id") == "old":
+            return _StatusStream(404, {"X-Session-Ended": header} if header else None)
+        sid = "old" if len(calls) == 1 else "new"
+        return _FakeStream(_ndjson({"session_id": sid, "reply": f"reply {len(calls)}"}))
+
+    monkeypatch.setattr(streamlit_app.httpx, "stream", fake_stream)
+    at = AppTest.from_file(_APP, default_timeout=15).run()
+    at.chat_input[0].set_value("first").run()
+    at.chat_input[0].set_value("second").run()
+
+    assert not at.exception
+    assert phrase in at.session_state.messages[-1]["text"]
+    assert any(s.name == "Session" and step in s.detail for s in at.session_state.steps)
+
+
+def test_session_end_reason_falls_back_to_unknown() -> None:
+    odd = _status_error(404, {"X-Session-Ended": "something-new"})
+    assert streamlit_app.session_end_reason(odd) == "unknown"
+    assert streamlit_app.session_end_reason(_status_error(404)) == "unknown"
+
+
+# -- session limits (Resilience drills) ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [(0, "never"), (45, "45 s"), (120, "2 min"), (3600, "1 h"), (5430, "1 h 30 min 30 s")],
+)
+def test_duration_text(seconds: int, text: str) -> None:
+    assert streamlit_app.duration_text(seconds) == text
+
+
+def test_drills_panel_shows_the_session_limits(_session_stats: list[str]) -> None:
+    at = AppTest.from_file(_APP, default_timeout=15).run()
+
+    assert not at.exception
+    assert _session_stats == ["http://localhost:8000/sessions"]
+    assert any("2** of 500 sessions live" in m.value for m in at.markdown)
+    assert at.number_input(key="session_ttl_input").value == 3600
+    assert at.number_input(key="session_cap_input").value == 500
+    at.run()  # read once, not on every rerun
+    assert len(_session_stats) == 1
+
+
+def test_apply_limits_posts_them_and_reports_in_the_trace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    posted: list[tuple[str, dict[str, object]]] = []
+
+    def fake_post(url: str, json: dict, timeout: float) -> _JsonResponse:  # noqa: A002
+        posted.append((url, json))
+        return _JsonResponse({**_STATS, **json, "active": 1, "evicted": 1})
+
+    monkeypatch.setattr(streamlit_app.httpx, "post", fake_post)
+    at = AppTest.from_file(_APP, default_timeout=15).run()
+    at.number_input(key="session_ttl_input").set_value(30)
+    at.number_input(key="session_cap_input").set_value(1)
+    at.button(key="session_apply").click().run()
+
+    assert not at.exception
+    assert posted == [
+        ("http://localhost:8000/sessions/limits", {"ttl_seconds": 30, "max_sessions": 1})
+    ]
+    assert at.session_state.session_stats["max_sessions"] == 1
+    detail = at.session_state.steps[-1].detail
+    assert "Idle expiry 30 s, at most 1 live" in detail and "1 closed for room" in detail
+
+
+def test_drills_panel_survives_an_unreachable_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unreachable(url: str, timeout: float) -> _JsonResponse:
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(streamlit_app.httpx, "get", unreachable)
+    at = AppTest.from_file(_APP, default_timeout=15).run()
+
+    assert not at.exception
+    assert any("Couldn't read the session limits" in c.value for c in at.caption)
 
 
 # -- "Try these" demo prompts --------------------------------------------------------------
