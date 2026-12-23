@@ -29,6 +29,12 @@ errors so no real waiting happens.
 | `test_call_jira_translates_http_error_to_service_error` | an exhausted Jira failure becomes a `ServiceError(service="ticketing")`. |
 | `test_call_jira_translates_malformed_response_to_service_error` | a 200 with an unexpected body degrades politely, not as a `KeyError`. |
 | `test_call_jira_lets_unrelated_errors_propagate` | a real bug propagates from the Jira path too. |
+| `test_openai_client_turns_off_sdk_retries_and_bounds_the_timeout` | the client has `max_retries=0` and the given timeout (5 s connect), so `retry` is the only retry layer. |
+| `test_openai_client_default_timeout_fits_the_consoles_wait` | 3 × the default timeout plus backoff stays under the console's 60 s read. |
+| `test_a_short_timeout_also_caps_the_connect_timeout` | a timeout under 5 s isn't outlived by the connect timeout. |
+| `test_every_openai_adapter_uses_the_bounded_client` | the answerer, drafter, classifier and embedder all build their client through `openai_client`. |
+| `test_a_failing_openai_call_is_sent_exactly_three_times` | over a real client and a mock transport, a 5xx or a timeout is sent 3 times, not 9 (the SDK's retries underneath ours). |
+| `test_a_terminal_openai_error_is_sent_once` | a 401 is sent once: neither layer retries it. |
 
 Degradation at the boundaries — `Conversation.send` returning a polite reply and the CLI
 exiting non-zero — is covered in [`test_graph.py`](test_graph.md) and

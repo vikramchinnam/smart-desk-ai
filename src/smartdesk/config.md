@@ -10,7 +10,8 @@ set rather than failing deep in a later call (spec §1 "Validation by type", §1
 ## Public interface (the seam)
 
 - `Settings` — `pydantic-settings` model: OpenAI (`openai_api_key`, `openai_model`,
-  `embedding_model`), `ticketing_backend` (`"jira"` | `"fake"`, default `"jira"`), `retriever`
+  `embedding_model`, `openai_timeout_seconds`, default 15, the per-request timeout; see
+  [`resilience.md`](resilience.md)), `ticketing_backend` (`"jira"` | `"fake"`, default `"jira"`), `retriever`
   (`"hybrid"` | `"dense"`, default `"hybrid"`: the mode a session starts in; clients can switch
   per turn, see [`switch.md`](retrieval/switch.md)), the answer cache
   (`answer_cache_ttl_seconds`, default 3600, 0 turns it off; `answer_cache_max_entries`, default

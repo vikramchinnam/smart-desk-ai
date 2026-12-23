@@ -15,7 +15,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from smartdesk.agent.prompts import INTENT_SYSTEM_PROMPT
-from smartdesk.resilience import call_openai
+from smartdesk.resilience import OPENAI_TIMEOUT_SECONDS, call_openai, openai_client
 
 
 class Intent(StrEnum):
@@ -46,10 +46,10 @@ _LABELS = {intent.value: intent for intent in Intent}
 class OpenAIIntentClassifier:
     """Production classifier: a single constrained chat call returning one intent label."""
 
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini") -> None:
-        from openai import OpenAI
-
-        self._client = OpenAI(api_key=api_key)
+    def __init__(
+        self, api_key: str, model: str = "gpt-4o-mini", *, timeout: float = OPENAI_TIMEOUT_SECONDS
+    ) -> None:
+        self._client = openai_client(api_key, timeout=timeout)
         self._model = model
 
     def classify(self, message: str, history: list[tuple[str, str]]) -> Intent:

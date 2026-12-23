@@ -223,7 +223,9 @@ def _check() -> int:
 
 
 def _ingest(settings: Settings, kb_dir: str) -> int:
-    embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
+    embedder = OpenAIEmbedder(
+        settings.openai_api_key, settings.embedding_model, timeout=settings.openai_timeout_seconds
+    )
     index = ChromaIndex.persistent(settings.chroma_path)
     indexed = ingest_kb(kb_dir, embedder=embedder, index=index)
     print(f"Indexed {indexed} chunks from {kb_dir!r} into {settings.chroma_path!r}.")
@@ -231,10 +233,14 @@ def _ingest(settings: Settings, kb_dir: str) -> int:
 
 
 def _ask(settings: Settings, question: str) -> int:
-    embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
+    embedder = OpenAIEmbedder(
+        settings.openai_api_key, settings.embedding_model, timeout=settings.openai_timeout_seconds
+    )
     index = ChromaIndex.persistent(settings.chroma_path)
     retriever = _build_retriever("hybrid", embedder, index)
-    answerer = OpenAIAnswerer(settings.openai_api_key, settings.openai_model)
+    answerer = OpenAIAnswerer(
+        settings.openai_api_key, settings.openai_model, timeout=settings.openai_timeout_seconds
+    )
     result = answer_question(question, retriever, answerer)
     print(render_answer(result))
     return 0
@@ -347,7 +353,9 @@ def _eval_retrieval(settings: Settings, gold_path: str, retriever_name: str) -> 
     except GoldSetError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
+    embedder = OpenAIEmbedder(
+        settings.openai_api_key, settings.embedding_model, timeout=settings.openai_timeout_seconds
+    )
     index = ChromaIndex.persistent(settings.chroma_path)
     retriever = _build_retriever(retriever_name, embedder, index)
     report = evaluate_retrieval(questions, retriever)
@@ -361,7 +369,9 @@ def _eval_threshold(settings: Settings, gold_path: str, retriever_name: str) -> 
     except GoldSetError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
+    embedder = OpenAIEmbedder(
+        settings.openai_api_key, settings.embedding_model, timeout=settings.openai_timeout_seconds
+    )
     index = ChromaIndex.persistent(settings.chroma_path)
     retriever = _build_retriever(retriever_name, embedder, index)
     report = evaluate_threshold(questions, retriever)
@@ -377,10 +387,14 @@ def _eval_demo_prompts(settings: Settings, path: str) -> int:
     except DemoPromptsError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
+    embedder = OpenAIEmbedder(
+        settings.openai_api_key, settings.embedding_model, timeout=settings.openai_timeout_seconds
+    )
     index = ChromaIndex.persistent(settings.chroma_path)
     dense = DenseRetriever(embedder=embedder, index=index)
-    classifier = OpenAIIntentClassifier(settings.openai_api_key, settings.openai_model)
+    classifier = OpenAIIntentClassifier(
+        settings.openai_api_key, settings.openai_model, timeout=settings.openai_timeout_seconds
+    )
     routes = check_routes(groups, classifier)
     checks = check_demo_prompts(groups, build_retriever("hybrid", dense, index.all_chunks()))
     print(format_routes(routes))
@@ -397,10 +411,14 @@ def _eval_generation(settings: Settings, args: argparse.Namespace) -> int:
     except GoldSetError as exc:
         print(str(exc), file=sys.stderr)
         return 1
-    embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
+    embedder = OpenAIEmbedder(
+        settings.openai_api_key, settings.embedding_model, timeout=settings.openai_timeout_seconds
+    )
     index = ChromaIndex.persistent(settings.chroma_path)
     retriever = _build_retriever(args.retriever, embedder, index)
-    answerer = OpenAIAnswerer(settings.openai_api_key, settings.openai_model)
+    answerer = OpenAIAnswerer(
+        settings.openai_api_key, settings.openai_model, timeout=settings.openai_timeout_seconds
+    )
     evaluator = RagasEvaluator(
         settings.openai_api_key, settings.openai_model, settings.embedding_model
     )

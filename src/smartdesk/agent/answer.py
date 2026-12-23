@@ -28,7 +28,7 @@ from pydantic import BaseModel
 
 from smartdesk.agent.prompts import INSUFFICIENT_CONTEXT, SYSTEM_PROMPT, format_context
 from smartdesk.models import Citation, RetrievedChunk
-from smartdesk.resilience import call_openai
+from smartdesk.resilience import OPENAI_TIMEOUT_SECONDS, call_openai, openai_client
 
 REFUSAL = (
     "I do not have enough information to answer that from the knowledge base. "
@@ -145,10 +145,10 @@ def _citations(chunks: list[RetrievedChunk]) -> list[Citation]:
 class OpenAIAnswerer:
     """Production answerer backed by an OpenAI chat model, grounded on the context."""
 
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini") -> None:
-        from openai import OpenAI
-
-        self._client = OpenAI(api_key=api_key)
+    def __init__(
+        self, api_key: str, model: str = "gpt-4o-mini", *, timeout: float = OPENAI_TIMEOUT_SECONDS
+    ) -> None:
+        self._client = openai_client(api_key, timeout=timeout)
         self._model = model
 
     def generate(self, question: str, chunks: list[RetrievedChunk]) -> str:

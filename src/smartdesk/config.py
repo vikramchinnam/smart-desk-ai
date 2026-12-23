@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     openai_api_key: str
     openai_model: str = "gpt-4o-mini"
     embedding_model: str = "text-embedding-3-small"
+    # Seconds one OpenAI request may take before it counts as a (retryable) timeout; the SDK
+    # default is 600. See resilience.openai_client.
+    openai_timeout_seconds: float = Field(default=15.0, gt=0, le=600)
 
     # Ticketing backend: the production Jira adapter, or an in-memory fake so the app runs
     # end to end without Jira credentials (demos, offline trials; spec §10). The fake is

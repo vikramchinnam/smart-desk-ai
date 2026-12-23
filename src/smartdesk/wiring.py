@@ -85,17 +85,25 @@ def build_conversation(
     ``answer_cache`` is shared by the caller (the API passes one cache to every session);
     None means no caching.
     """
-    embedder = OpenAIEmbedder(settings.openai_api_key, settings.embedding_model)
+    embedder = OpenAIEmbedder(
+        settings.openai_api_key, settings.embedding_model, timeout=settings.openai_timeout_seconds
+    )
     index = ChromaIndex.persistent(settings.chroma_path)
     dense = DenseRetriever(embedder=embedder, index=index)
     retriever = build_retriever(settings.retriever, dense, index.all_chunks())
     deps = AgentDeps(
         retriever=retriever,
-        answerer=OpenAIAnswerer(settings.openai_api_key, settings.openai_model),
+        answerer=OpenAIAnswerer(
+            settings.openai_api_key, settings.openai_model, timeout=settings.openai_timeout_seconds
+        ),
         port=build_ticketing(settings),
         email_map=EmailTicketMap(settings.ticket_map_path),
-        classifier=OpenAIIntentClassifier(settings.openai_api_key, settings.openai_model),
+        classifier=OpenAIIntentClassifier(
+            settings.openai_api_key, settings.openai_model, timeout=settings.openai_timeout_seconds
+        ),
         answer_cache=answer_cache,
-        drafter=OpenAITicketDrafter(settings.openai_api_key, settings.openai_model),
+        drafter=OpenAITicketDrafter(
+            settings.openai_api_key, settings.openai_model, timeout=settings.openai_timeout_seconds
+        ),
     )
     return Conversation(deps)

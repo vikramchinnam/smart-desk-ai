@@ -20,7 +20,7 @@ from typing import Protocol, TypeVar
 from pydantic import BaseModel, Field, ValidationError
 
 from smartdesk.models import Category, Priority
-from smartdesk.resilience import call_openai
+from smartdesk.resilience import OPENAI_TIMEOUT_SECONDS, call_openai, openai_client
 
 _E = TypeVar("_E", Category, Priority)
 
@@ -79,10 +79,10 @@ def fallback_fields(issue: str) -> TicketFields:
 class OpenAITicketDrafter:
     """Production drafter: one JSON-mode chat call, validated before use."""
 
-    def __init__(self, api_key: str, model: str = "gpt-4o-mini") -> None:
-        from openai import OpenAI
-
-        self._client = OpenAI(api_key=api_key)
+    def __init__(
+        self, api_key: str, model: str = "gpt-4o-mini", *, timeout: float = OPENAI_TIMEOUT_SECONDS
+    ) -> None:
+        self._client = openai_client(api_key, timeout=timeout)
         self._model = model
 
     def draft(self, issue: str, history: list[tuple[str, str]]) -> TicketFields:

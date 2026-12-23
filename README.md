@@ -345,8 +345,10 @@ External calls fail, so SmartDesk is built to degrade rather than crash (spec §
 
 - **Retry with backoff.** Every OpenAI and Jira call runs through
   [`resilience`](src/smartdesk/resilience.py), which retries *transient* failures (timeouts,
-  dropped connections, HTTP 429/5xx) with exponential backoff. Jira HTTP sends also carry a
-  10-second timeout so a hung connection can't block a turn.
+  dropped connections, HTTP 429/5xx) with exponential backoff, three attempts in all. Each
+  OpenAI request has a 15-second timeout (`OPENAI_TIMEOUT_SECONDS`; the SDK's default is 600)
+  and the SDK's own retries are off, so one call is tried at most three times, not nine, and
+  a hung model call gives up in about 46 s. Jira HTTP sends carry a 10-second timeout.
 - **Graceful degradation.** When retries are exhausted — or a failure is terminal (bad
   credentials, a malformed response) — the call raises a `ServiceError` with an
   employee-safe message. In a conversation this surfaces as a polite "try again shortly"

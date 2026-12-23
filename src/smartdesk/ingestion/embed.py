@@ -14,7 +14,7 @@ import math
 import re
 from typing import Protocol, runtime_checkable
 
-from smartdesk.resilience import call_openai
+from smartdesk.resilience import OPENAI_TIMEOUT_SECONDS, call_openai, openai_client
 
 _TOKEN = re.compile(r"[a-z0-9]+")
 
@@ -65,10 +65,14 @@ class HashingEmbedder:
 class OpenAIEmbedder:
     """Production embedder backed by the OpenAI embeddings API."""
 
-    def __init__(self, api_key: str, model: str = "text-embedding-3-small") -> None:
-        from openai import OpenAI
-
-        self._client = OpenAI(api_key=api_key)
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "text-embedding-3-small",
+        *,
+        timeout: float = OPENAI_TIMEOUT_SECONDS,
+    ) -> None:
+        self._client = openai_client(api_key, timeout=timeout)
         self._model = model
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
