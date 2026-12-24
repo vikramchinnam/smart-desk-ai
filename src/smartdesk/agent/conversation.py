@@ -29,7 +29,7 @@ from smartdesk.agent.nodes import (
 from smartdesk.agent.status import lookup_tickets
 from smartdesk.agent.trace import TraceEvent, TraceRecorder, traced_deps
 from smartdesk.models import Category, Citation, Priority, Ticket, TicketDraft
-from smartdesk.resilience import ServiceError
+from smartdesk.resilience import ServiceError, retry_listener
 from smartdesk.ticketing.port import employee_reply
 
 _ASK_EMAIL_FIRST = (
@@ -125,7 +125,8 @@ class Conversation:
             use(search_mode)
         self._recorder.listen(on_event)
         try:
-            return self._send(message)
+            with retry_listener(self._recorder.record_retry):  # failed model attempts, live
+                return self._send(message)
         finally:
             self._recorder.listen(None)
 

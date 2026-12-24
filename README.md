@@ -374,10 +374,17 @@ External calls fail, so SmartDesk is built to degrade rather than crash (spec §
   | Answer model only | a new question, then a cached one | new: polite reply; cached: still answered from the answer cache |
   | Ticket drafter | report an issue, say yes | the form still appears, from the plain draft (your words, no category or priority) |
   | Jira | press Create ticket, or check status | polite reply; the form keeps your edits, and Create works once the drill is off |
+  | Assistant model hangs (real timeouts) | any message | model requests really go out, to a local address that never answers; the trace shows "Attempt 1/3 timed out after 15.0s · retrying in 0.5s", then attempt 2 and 3, then the polite reply after about 46 s |
 
   The trace marks the failed call red ("Unavailable: replied politely, nothing lost") and
   the audit log shows it as `…!`. The API takes the same drill as the `simulate_outage`
   request field.
+
+  **Assistant timeout for my turns** (in the same panel) replaces `OPENAI_TIMEOUT_SECONDS`
+  for your own turns (0 keeps the server's setting, up to 45 s). With the hang drill, 3 s
+  gives up in about 10.5 s; an "Assistant timeout" badge shows while it's set. The API takes
+  it as the `openai_timeout` request field. Any failed model attempt, drilled or real, is a
+  step in the trace and a warning in the backend log.
 - **Bounded sessions.** Each browser tab's conversation lives in the backend's memory, so an
   idle session expires after `SESSION_TTL_SECONDS` (default 3600) and at most
   `SESSION_MAX_COUNT` (default 500) live at once; the least recently used is closed to make

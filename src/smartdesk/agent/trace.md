@@ -9,11 +9,16 @@ Records what the agent did on one turn — the route it chose and every backend 
 
 - `TraceEvent` — one step: `at`, `component` (`router`, `assistant_model`, `knowledge_base`,
   `ticketing`, `cache`), `action` (`route`, `classify`, `search`, `generate`, `create`, `list`,
-  `comment`, `hit`, `store`, `skip`), a short `detail`, and `ok` (false when the backend was
+  `comment`, `hit`, `store`, `skip`, `retry`), a short `detail`, and `ok` (false when the backend was
   unavailable). A cache `hit` records when the answer was stored, the search mode and whether
   it was an answer or a refusal; a `skip` records why the cache can't be used (`email`); a miss records nothing, since the search and store that follow show.
 - `TraceRecorder(clock=datetime.now)` — collects a turn's events; `drain()` returns and
   resets them; `listen(listener)` hands each event to `listener` the moment it is recorded.
+- `TraceRecorder.record_retry(attempt)` records one failed OpenAI attempt as an
+  `assistant_model` `retry` step: `part=`, `attempt=1/3`, `error=` (`timeout`, `connection`,
+  `http_503`, …), `took=`, `elapsed=` and `wait=` (`-` when no retry follows). It stays
+  `ok`, because a retry is not an outage; if the call gives up, the call's own step is the
+  failed one. `Conversation.send` hands it to `resilience.retry_listener` for the turn.
 - A knowledge-base search's detail carries `mode=` (dense, bm25, hybrid or compare); hybrid
   and compare add what BM25 moved (`bm25_up`, `bm25_down`, `lift`, `drop`), and compare adds
   `dense_top=` and `hybrid_top=` (each ranking's doc ids, comma-separated).

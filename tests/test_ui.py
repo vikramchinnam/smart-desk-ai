@@ -1130,7 +1130,14 @@ def test_outage_choice_sends_nothing_when_the_switch_is_off() -> None:
     assert streamlit_app.outage_choice(None) is None
     assert streamlit_app.outage_choice("off") is None
     assert streamlit_app.outage_choice("ticketing") == "ticketing"
-    assert set(streamlit_app.OUTAGES) == {"off", "assistant", "answer", "drafter", "ticketing"}
+    assert set(streamlit_app.OUTAGES) == {
+        "off",
+        "assistant",
+        "answer",
+        "drafter",
+        "ticketing",
+        "assistant_slow",
+    }
 
 
 def test_a_simulated_outage_is_sent_with_the_turn_and_shown_as_a_badge(monkeypatch) -> None:
@@ -1148,6 +1155,62 @@ def test_a_simulated_outage_is_sent_with_the_turn_and_shown_as_a_badge(monkeypat
 
     assert not at.exception
     assert calls[0][1]["simulate_outage"] == "ticketing"
+
+
+def test_a_turn_timeout_is_sent_with_the_turn_and_shown_as_a_badge(monkeypatch) -> None:
+    final = {"session_id": "sess-1", "reply": "Hi!", "trace": []}
+    calls = _patch_stream(monkeypatch, lambda _p: _ndjson(final, []))
+    at = AppTest.from_file(_APP, default_timeout=15)
+    at.session_state["openai_timeout"] = 3
+    at.run()
+    assert any("Assistant timeout: 3 s" in h.proto.body for h in at.get("html"))
+    at.chat_input[0].set_value("hello").run()
+
+    assert not at.exception
+    assert calls[0][1]["openai_timeout"] == 3.0
+
+
+def test_no_turn_timeout_is_sent_while_the_drill_is_at_zero(monkeypatch) -> None:
+    final = {"session_id": "sess-1", "reply": "Hi!", "trace": []}
+    calls = _patch_stream(monkeypatch, lambda _p: _ndjson(final, []))
+    at = AppTest.from_file(_APP, default_timeout=15).run()
+    at.chat_input[0].set_value("hello").run()
+
+    assert "openai_timeout" not in calls[0][1]
+    assert not any("Assistant timeout" in h.proto.body for h in at.get("html"))
+
+
+def test_a_retry_step_says_which_attempt_failed_and_what_happens_next() -> None:
+    trace = [
+        _event(
+            "assistant_model",
+            "retry",
+            "part=answer  attempt=1/3  error=timeout  took=15.0s  elapsed=15.0s  wait=0.5s",
+        ),
+        _event(
+            "assistant_model",
+            "retry",
+            "part=classifier  attempt=3/3  error=http_503  took=0.2s  elapsed=1.9s  wait=-",
+        ),
+    ]
+    steps = streamlit_app.trace_steps(trace, [], final=False)
+    assert [(s.name, s.detail, s.ok) for s in steps] == [
+        ("Answer model retry", "Attempt 1/3 timed out after 15.0s · retrying in 0.5s", True),
+        (
+            "Intent classifier retry",
+            "Attempt 3/3 failed (HTTP 503) after 0.2s · giving up after 1.9s in all",
+            False,
+        ),
+    ]
+
+
+def test_a_retry_does_not_turn_a_successful_reply_into_an_error() -> None:
+    trace = [
+        _event("assistant_model", "retry", "part=classifier  attempt=1/3  error=timeout"),
+        _event("knowledge_base", "search", "hits=2  top=0.71  mode=hybrid"),
+    ]
+    status = streamlit_app.turn_status(trace, [Citation(doc_id="it-vpn", title="VPN Setup")])
+    assert status is not None and status.kind == "answered"
 
 
 def test_clear_answer_cache_reports_how_many_were_cleared(monkeypatch) -> None:

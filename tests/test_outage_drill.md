@@ -17,7 +17,7 @@ it names and only for the turn it's sent with. They also prove it raises the sam
 | `test_nothing_is_simulated_outside_the_drill_or_when_it_is_off` | The drill doesn't leak past its block; `None` is a no-op. |
 | `test_the_api_applies_a_drill_to_that_turn_only` | `/chat` and `/chat/ticket/view` apply the field; the next turn without it works. |
 | `test_a_drill_reaches_the_streamed_turn_which_runs_on_its_own_thread` | The streamed turn runs on a worker thread; the drill is set there too. |
-| `test_an_unknown_drill_is_refused` | Only the four named drills are accepted (422). |
+| `test_an_unknown_drill_is_refused` | Only the named drills are accepted (422). |
 | `test_clear_cache_empties_the_shared_cache_and_says_how_many` | The endpoint reports how many answers it cleared, and 0 when no cache is wired. |
 | `test_after_a_failed_status_check_the_email_is_kept_and_a_retry_works` | A turn that fails still keeps the email it gave, so the retry needs no repeat (found by a live drill). |
 | `test_a_reply_without_the_email_asked_for_starts_a_fresh_turn` | A pending email request no longer traps every following message in a re-ask loop. |

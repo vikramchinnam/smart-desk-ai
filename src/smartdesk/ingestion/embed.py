@@ -77,7 +77,8 @@ class OpenAIEmbedder:
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         response = call_openai(
-            lambda: self._client.embeddings.create(model=self._model, input=texts)
+            lambda: self._client.embeddings.create(model=self._model, input=texts),
+            part="embedder",
         )
         return [item.embedding for item in response.data]
 
