@@ -183,11 +183,13 @@ def post_chat_stream(
     *,
     search_mode: str | None = None,
     outage: str | None = None,
+    openai_timeout: float | None = None,
     timeout: float = 60.0,
 ) -> dict[str, object]:
     """POST one turn to ``/chat/stream``: hand each trace event to ``on_event`` as it
     arrives, then return the final reply (the same fields as ``/chat``). ``search_mode``
-    (dense, bm25, hybrid or compare) picks how this turn searches the knowledge base.
+    (dense, bm25, hybrid or compare) picks how this turn searches the knowledge base;
+    ``openai_timeout`` replaces the server's OpenAI timeout for this turn (a drill).
 
     Raises:
         httpx.HTTPError: on a transport failure or a non-2xx status.
@@ -200,6 +202,8 @@ def post_chat_stream(
         payload["search_mode"] = search_mode
     if outage is not None:
         payload["simulate_outage"] = outage
+    if openai_timeout is not None:
+        payload["openai_timeout"] = openai_timeout
     with httpx.stream("POST", f"{base_url}/chat/stream", json=payload, timeout=timeout) as response:
         response.raise_for_status()
         for line in response.iter_lines():
@@ -270,6 +274,7 @@ def send_turn(
     *,
     search_mode: str | None = None,
     outage: str | None = None,
+    openai_timeout: float | None = None,
 ) -> tuple[dict[str, object], str | None]:
     """Send one turn; if the backend no longer knows the session, start a new one and resend.
 
@@ -281,18 +286,19 @@ def send_turn(
     Raises:
         httpx.HTTPError, StreamError: as :func:`post_chat_stream`, for any other failure.
     """
+    drills: dict[str, Any] = {
+        "search_mode": search_mode,
+        "outage": outage,
+        "openai_timeout": openai_timeout,
+    }
     try:
-        reply = post_chat_stream(
-            base_url, message, session_id, on_event, search_mode=search_mode, outage=outage
-        )
+        reply = post_chat_stream(base_url, message, session_id, on_event, **drills)
         return reply, None
     except httpx.HTTPStatusError as exc:
         if session_id is None or exc.response.status_code != 404:
             raise
         ended = session_end_reason(exc)
-    reply = post_chat_stream(
-        base_url, message, None, on_event, search_mode=search_mode, outage=outage
-    )
+    reply = post_chat_stream(base_url, message, None, on_event, **drills)
     return reply, ended
 
 
@@ -465,12 +471,27 @@ OUTAGES: dict[str, tuple[str, str]] = {
         "Creating a ticket, status and comments fail politely. The ticket form keeps your "
         "edits, so Create works once Jira is back.",
     ),
+    "assistant_slow": (
+        "Assistant model hangs (real timeouts)",
+        "Model calls really go out, to an address that never answers. Each waits out the "
+        "timeout below and is retried; the trace shows every attempt. At the 15 s default the "
+        "polite reply comes after about 46 s.",
+    ),
 }
+
+# The timeout drill: 0 keeps the server's OPENAI_TIMEOUT_SECONDS. The ceiling keeps one
+# hung attempt inside the console's 60 s wait for the next streamed line.
+OPENAI_TIMEOUT_MAX = 45
 
 
 def outage_choice(value: str | None) -> str | None:
     """The drill to send with requests: None when the switch is off."""
     return None if value in (None, "off") else value
+
+
+def timeout_choice(value: float | None) -> float | None:
+    """The OpenAI timeout to send with a turn: None (the server's own) for 0 or unset."""
+    return float(value) if value else None
 
 
 def ticket_from(data: dict[str, object]) -> Ticket | None:
@@ -770,6 +791,8 @@ def _describe(event: TraceEvent) -> TraceStep:
     who = _detail_value(d, "on_behalf")
     if event.component == "router":
         return TraceStep("SmartDesk router", _ROUTE_DETAIL.get(d, d), routing=True)
+    if event.component == "assistant_model" and event.action == "retry":
+        return _retry_step(d)
     if event.component == "assistant_model" and event.action == "classify":
         name, routing = "Intent classifier", True
         detail = f"Classified as {_detail_value(d, 'intent') or 'unknown'}"
@@ -840,6 +863,37 @@ def _describe(event: TraceEvent) -> TraceStep:
     if not event.ok:
         detail = "Unavailable: replied politely, nothing lost"
     return TraceStep(name, detail, ok=event.ok, routing=routing)
+
+
+# A failed OpenAI attempt's call -> the box name, and its error -> what happened.
+_RETRY_PARTS = {
+    "classifier": "Intent classifier",
+    "answer": "Answer model",
+    "drafter": "Ticket drafter",
+    "embedder": "Embeddings",
+}
+_RETRY_ERRORS = {
+    "timeout": "timed out",
+    "connection": "couldn't connect",
+    "http_429": "rate-limited",
+}
+
+
+def _retry_step(detail: str) -> TraceStep:
+    """A failed model attempt: "Attempt 1/3 timed out after 15.0s · retrying in 0.5s"."""
+    part = _detail_value(detail, "part") or ""
+    error = _detail_value(detail, "error") or "error"
+    happened = _RETRY_ERRORS.get(error, f"failed ({error.replace('http_', 'HTTP ')})")
+    attempt, took = _detail_value(detail, "attempt"), _detail_value(detail, "took")
+    text = f"Attempt {attempt} {happened} after {took}"
+    wait = _detail_value(detail, "wait")
+    retrying = wait not in (None, "-")
+    text += (
+        f" · retrying in {wait}"
+        if retrying
+        else f" · giving up after {_detail_value(detail, 'elapsed')} in all"
+    )
+    return TraceStep(f"{_RETRY_PARTS.get(part, 'Assistant model')} retry", text, ok=retrying)
 
 
 def _bm25_move(move: str, verb: str) -> str:
@@ -1606,6 +1660,16 @@ def run() -> None:
                 key="outage",
                 label_visibility="collapsed",
             )
+            st.number_input(
+                "Assistant timeout for my turns (seconds)",
+                min_value=0,
+                max_value=OPENAI_TIMEOUT_MAX,
+                step=1,
+                key="openai_timeout",
+                help="How long each model request may wait before it counts as failed and is "
+                "retried (3 tries in all). 0 uses the server's OPENAI_TIMEOUT_SECONDS, 15 s by "
+                "default. Your own turns only.",
+            )
             st.markdown("**Answer cache**")
             st.caption(
                 "Repeat questions are answered from a cache shared by every session. Clear it "
@@ -1635,6 +1699,11 @@ def run() -> None:
             st.html(
                 f'<span class="sd-outage">Simulated outage: {html.escape(OUTAGES[drill][0])}'
                 "</span>",
+                width="content",
+            )
+        if (seconds := timeout_choice(state.get("openai_timeout"))) is not None:
+            st.html(
+                f'<span class="sd-outage">Assistant timeout: {seconds:g} s</span>',
                 width="content",
             )
         return mode
@@ -1983,6 +2052,7 @@ def run() -> None:
                     on_event,
                     search_mode=search_mode,
                     outage=outage_choice(state.get("outage")),
+                    openai_timeout=timeout_choice(state.get("openai_timeout")),
                 )
             except (httpx.HTTPError, StreamError) as exc:
                 _log.warning("SmartDesk turn failed: %r", exc)  # details for the operator

@@ -58,6 +58,9 @@ class ChatRequest(BaseModel):
     """How to search the knowledge base from this turn on; omit to keep the session's mode."""
     simulate_outage: Outage | None = None
     """Demo drill: make this backend look unreachable for this turn only (see resilience)."""
+    openai_timeout: float | None = Field(default=None, gt=0, le=600)
+    """Demo drill: this turn's per-request OpenAI timeout in seconds; omit for the configured
+    ``OPENAI_TIMEOUT_SECONDS``."""
 
 
 class ChatResponse(BaseModel):
@@ -193,7 +196,7 @@ def create_app(
         """
         session_id, conversation = resolve(request.session_id)
         try:
-            with simulated_outage(request.simulate_outage):
+            with simulated_outage(request.simulate_outage, openai_timeout=request.openai_timeout):
                 reply = _send(conversation, request)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -256,7 +259,9 @@ def create_app(
 
         def turn() -> None:
             try:
-                with simulated_outage(request.simulate_outage):  # this thread's context
+                with simulated_outage(  # this thread's context
+                    request.simulate_outage, openai_timeout=request.openai_timeout
+                ):
                     reply = _send(
                         conversation,
                         request,

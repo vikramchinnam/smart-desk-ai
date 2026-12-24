@@ -9,6 +9,10 @@ two places, neither of which touches node logic:
   retriever, answer model, ticketing port) in a thin proxy that records each call and its
   outcome, then delegates unchanged.
 
+A third, :meth:`TraceRecorder.record_retry`, records each failed OpenAI attempt that
+:func:`~smartdesk.resilience.call_openai` reports while the turn runs, so a timeout and its
+retries show up step by step.
+
 The :class:`~smartdesk.agent.conversation.Conversation` facade drains the recorder after
 each turn and returns the events on its ``Reply``, so the API and the Streamlit UI can show
 a live trace and an audit log. Event details carry counts, ids and the session email the
@@ -27,7 +31,7 @@ from smartdesk.agent.drafter import TicketDrafter, TicketFields
 from smartdesk.agent.intents import Intent, IntentClassifier
 from smartdesk.agent.nodes import AgentDeps
 from smartdesk.models import RetrievedChunk, Ticket, TicketDraft
-from smartdesk.resilience import ServiceError
+from smartdesk.resilience import RetryAttempt, ServiceError
 from smartdesk.ticketing.port import TicketingPort
 
 Component = Literal["router", "assistant_model", "knowledge_base", "ticketing", "cache"]
@@ -69,6 +73,22 @@ class TraceRecorder:
         self._events.append(event)
         if self._listener is not None:
             self._listener(event)
+
+    def record_retry(self, attempt: RetryAttempt) -> None:
+        """Record one failed OpenAI attempt (``wait=-``: no retry follows)."""
+        wait = "-" if attempt.wait is None else f"{attempt.wait:.1f}s"
+        self.record(
+            "assistant_model",
+            "retry",
+            _join(
+                f"part={attempt.part}",
+                f"attempt={attempt.attempt}/{attempt.attempts}",
+                f"error={attempt.error}",
+                f"took={attempt.took:.1f}s",
+                f"elapsed={attempt.elapsed:.1f}s",
+                f"wait={wait}",
+            ),
+        )
 
     def drain(self) -> list[TraceEvent]:
         events, self._events = self._events, []

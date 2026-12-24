@@ -13,12 +13,17 @@ polite "try again shortly" rather than a stack trace in the chat or on the CLI.
 - `ServiceError(user_message, *, service)` — a backend call that could not be completed;
   `user_message` is display-safe, `service` is `"assistant"` or `"ticketing"`, and the
   technical cause is chained as `__cause__`.
-- `retry(operation, *, is_transient, attempts=3, base_delay=0.5, sleep=time.sleep)` —
-  re-run `operation`, retrying only while `is_transient` returns True; `sleep` is injected
-  so tests don't wait.
+- `retry(operation, *, is_transient, attempts=3, base_delay=0.5, sleep=time.sleep,
+  on_failure=None)` — re-run `operation`, retrying only while `is_transient` returns True;
+  `sleep` is injected so tests don't wait. `on_failure(attempt, error, wait)` hears of every
+  failure, with `wait=None` when it is re-raised instead of retried.
 - `openai_client(api_key, *, timeout=15.0)`: the OpenAI client every adapter uses. Each
   request gets `timeout` seconds (5 s to connect), and the SDK's own retries are off
-  (`max_retries=0`).
+  (`max_retries=0`). Its HTTP transport carries out the timeout drills below.
+- `retry_listener(listener)` — within the block, every failed OpenAI attempt is handed to
+  `listener` as a `RetryAttempt(part, attempt, attempts, error, took, elapsed, wait)`. Each
+  one is also logged as a warning (`OpenAI answer attempt 1/3 failed (timeout) after 15.0s;
+  retrying in 0.5s`).
 - `call_openai(operation)` / `call_jira(operation)` — the call-site wrappers the adapters
   use: they own the retry policy and the user-facing wording, converting the backend's own
   error types to a `ServiceError` and letting anything else propagate.
@@ -53,6 +58,7 @@ the calls made inside it. `outage` is one of:
 | `answer` | only the answer model (`part="answer"`) |
 | `drafter` | only the ticket drafter (`part="drafter"`) |
 | `ticketing` | every Jira call (`call_jira`) |
+| `assistant_slow` | nothing short-circuits: see *Timeout drills* below |
 
 A drilled call raises the same `ServiceError` an exhausted retry would, chained to a
 `SimulatedOutageError` for the logs, without calling the backend. Everything above the
@@ -60,6 +66,24 @@ wrappers therefore runs its **real** degradation handling. The setting lives in 
 `ContextVar`, so it covers one request's turn and no other session. The API takes it as the
 `simulate_outage` request field, and the console sets it from **Resilience drills → Simulate an
 outage**.
+
+## Timeout drills (demoing the timeout and retries)
+
+An outage drill never sends a request, so it can't show the timeout or the retries. These
+drills act in `openai_client`'s HTTP transport instead, below the SDK, so the real client,
+the real timeout and the real `retry` all run:
+
+- **`simulated_outage("assistant_slow")`** sends the context's OpenAI requests to a local
+  listener (started on first use) that accepts the connection and never answers. Each
+  request waits out its read timeout, the SDK raises `APITimeoutError`, and `call_openai`
+  tries three times before the polite `ServiceError`.
+- **`simulated_outage(outage, openai_timeout=3)`** replaces the configured per-request
+  timeout for the context's OpenAI requests (5 s to connect at most), with or without an
+  outage. With the slow drill it gives up in about 10.5 s instead of 46 s.
+
+Both live in `ContextVar`s like the outage drills, so they cover one turn and no other
+session. The API takes the timeout as the `openai_timeout` request field (`0 < value <=
+600`); the console sets both from **Resilience drills**.
 
 ## How to use
 
@@ -81,4 +105,5 @@ transient-vs-terminal classification (injected `sleep`), and the `ServiceError` 
 for both wrappers. Degradation at the boundaries is covered by
 [`tests/test_graph.py`](../../tests/test_graph.md) and
 [`tests/test_cli.py`](../../tests/test_cli.md). Drills are covered by
-[`tests/test_outage_drill.py`](../../tests/test_outage_drill.md).
+[`tests/test_outage_drill.py`](../../tests/test_outage_drill.md) and
+[`tests/test_timeout_drill.py`](../../tests/test_timeout_drill.md).
