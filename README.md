@@ -342,6 +342,9 @@ backend becoming ready. For a real Jira, set `TICKETING_BACKEND=jira` and the `J
 your shell or a local `.env` (Compose reads it automatically). See
 [`docker-compose.yml`](docker-compose.yml) and [`docker/entrypoint.sh`](docker/entrypoint.sh).
 
+To host the demo on AWS (one EC2 instance, secrets in SSM Parameter Store), and for the
+production target architecture, see [`docs/DEPLOY_AWS.md`](docs/DEPLOY_AWS.md).
+
 The image is a two-stage build on `python:3.12-slim` (**1.68 GB**, down from 3.1 GB on the
 full `python:3.12` base). The build stage holds the compiler and installs into a virtualenv,
 and only that virtualenv and the app's files reach the runtime image. Most of what remains is
