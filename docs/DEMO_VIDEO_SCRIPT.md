@@ -217,7 +217,7 @@ of crashing. A bad key isn't worth retrying, so it gives up at once."
 **On screen:** `eval/BASELINE.md` on GitHub (or just stay on the UI).
 
 **Say:** "Every retrieval change was measured. Hybrid search took Hit@1 from 0.97 to 1.0. A
-re-ranker made it worse, so we dropped it. Ragas faithfulness is 0.998. These numbers were
+re-ranker made it worse, so we dropped it. Ragas faithfulness is above 0.99 on every run. These numbers were
 re-run on today's 80-chunk knowledge base, and a test fails if the knowledge base changes
 without a re-run. That's SmartDesk AI. Thanks for watching."
 

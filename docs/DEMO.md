@@ -410,7 +410,7 @@ against the baseline on the same gold set, Δ recorded, retention justified by t
 **Run it:**
 
 ```bash
-uv run smartdesk eval retrieval --retriever dense    # control:  Hit@1 0.978 · MRR 0.985  (re-run 2026-12-23, 45 q)
+uv run smartdesk eval retrieval --retriever dense    # control:  Hit@1 0.978 · MRR 0.985  (re-run 2026-12-28, 45 q)
 uv run smartdesk eval retrieval --retriever hybrid   # +BM25:    Hit@1 1.000 · MRR 1.000  (retained; unchanged on 45 q)
 ```
 
@@ -485,7 +485,9 @@ uv run smartdesk eval generation --retriever hybrid
 Recorded run (hybrid, 2026-12-03): faithfulness **0.998**, answer relevancy 0.875, context
 precision 0.863, context recall 0.786 — 36 scored, 1 correctly refused. Re-run 2026-12-23 on
 the expanded set (45 answerable): faithfulness **0.998**, answer relevancy 0.786, context
-precision 0.852, context recall 0.818 — 44 scored, 1 refused (see eval/GENERATION.md).
+precision 0.852, context recall 0.818 — 44 scored, 1 refused. Re-run 2026-12-28: faithfulness
+**0.993** (a faithfulness-only re-pass scored 1.000: judge variance), answer relevancy 0.781,
+context precision 0.852, context recall 0.818 — 44 scored, 1 refused (see eval/GENERATION.md).
 
 **Architecture slice:** reuses the production answer path, adds an LLM judge over it.
 

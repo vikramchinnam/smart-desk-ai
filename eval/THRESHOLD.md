@@ -33,7 +33,7 @@ on the combined system's. The sweep needs no model calls and is fully reproducib
 | Index | persistent ChromaDB at `./.chroma`: **80 chunks across 23 documents** today (59 across 20 when T was first fitted) |
 | Gold set | [`eval/gold_set.json`](gold_set.json) — **58 questions (45 answerable, 13 unanswerable)** today (50: 37 + 13 at first fit) |
 | Grid | T = 0.00 → 0.60, step 0.02 |
-| Date recorded | 2026-12-03; **latest re-run 2026-12-23** (see the last section) |
+| Date recorded | 2026-12-03; **latest re-run 2026-12-28** (see the last section) |
 
 Reproduce:
 
@@ -152,3 +152,39 @@ model gate does the rest. Keeping T = 0.40 refuses one answerable question; movi
 would refuse three (it-03, it-07, hr-16) to make the score gate alone safe again. The
 decision recorded on 2026-12-20 stands: **T = 0.40, with the two-gate design**, and the
 combined system's measured hallucination rate on the negatives is 0/13.
+
+## Re-run 2026-12-28 — T stays at 0.40, both gates re-checked again
+
+Re-run on the same index (80 chunks across 23 documents) and gold set (45 answerable, 13
+unanswerable). Both sweeps reproduce the 2026-12-23 figures exactly:
+
+| Tier | T | Prec | Recall | F1 | Halluc (score gate) | OverEsc |
+|---|---|---|---|---|---|---|
+| Hybrid (production) | **0.40 (in use)** | 0.909 | 0.769 | 0.833 | 0.231 | 0.022 |
+| Hybrid | 0.44 | 0.917 | 0.846 | 0.880 | 0.154 | 0.022 |
+| Hybrid | 0.48 | 0.857 | 0.923 | 0.889 | 0.077 | 0.044 |
+| Hybrid | 0.50 (sweep's F1 pick) | 0.812 | 1.000 | 0.897 | 0.000 | 0.067 |
+| Dense | 0.40 | 0.909 | 0.769 | 0.833 | 0.231 | 0.022 |
+| Dense | 0.50 (sweep's F1 pick) | 0.867 | 1.000 | 0.929 | 0.000 | 0.044 |
+
+**End to end, all 13 negatives are refused** (re-checked today through the live answer
+path: hybrid, k = 5, T = 0.40, `gpt-4o-mini`). Ten are refused by the score gate, with top
+scores 0.222–0.373, and three by the model gate:
+
+| Negative | Top score | Nearest document | Refused by |
+|---|---|---|---|
+| neg-11 gym timings | 0.432 | hr-wfh-policy | model gate |
+| neg-08 international per-diem | 0.464 | hr-reimbursement-policy | model gate |
+| neg-09 relocating to another office | 0.490 | hr-wfh-policy | model gate |
+
+The lowest-scoring answerable questions sit in the same band: it-03 0.388 (the known
+over-escalation, refused at 0.40), it-07 0.464 and hr-16 0.500. Raising T to 0.50 would
+refuse those two as well, tripling over-escalation (1 → 3 of 45), for no gain end to end.
+
+**Corrections to the 2026-12-23 section:** the lowest score-gate negative is 0.222 (neg-04),
+not 0.239, and neg-11's top score is 0.432 (fixed above). Neither changes a conclusion.
+
+**Decision: T = 0.40 with the two-gate design**, unchanged. Measured hallucination on the
+negatives is 0/13 end to end. The score gate alone would let 3 of 13 through at 0.40, so the
+model gate is load-bearing for the three questions nearest the new HR policies. Discussed
+in issue #62.
