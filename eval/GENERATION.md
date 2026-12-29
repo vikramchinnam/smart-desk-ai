@@ -138,3 +138,27 @@ Reading: the answers stay grounded (faithfulness 0.998) and the drop in answer r
 mostly measurement on the new HR questions, led by one zero on a correct answer. A
 re-phrased reference or a stricter judge model would be the next step if this metric is to
 carry weight; no change to the answer path is indicated.
+
+## Re-run 2026-12-28 — unchanged within judge noise
+
+Re-run on the same index (80 chunks across 23 documents) and gold set (45 answerable) with
+`smartdesk eval generation`: **44 of 45 answered and scored, 1 refused** (it-03 again, the
+known over-escalation). Appended to [`generation_scores.json`](generation_scores.json).
+
+| Metric | 2026-12-03 (37 q) | 2026-12-23 (45 q) | **2026-12-28 (45 q)** |
+|---|---|---|---|
+| faithfulness | 0.998 | 0.998 | **0.993** |
+| answer_relevancy | 0.875 | 0.786 | 0.781 |
+| context_precision | 0.863 | 0.852 | 0.852 |
+| context_recall | 0.786 | 0.818 | 0.818 |
+
+**What changed:** nothing in the knowledge base, gold set, retrieval or answer path since
+2026-12-23. Context precision and recall are identical, as expected: retrieval is
+deterministic and unchanged (eval/BASELINE.md). Answer relevancy moved by 0.005, inside the
+judge variance already noted above.
+
+**Faithfulness 0.998 → 0.993** was checked rather than taken at face value: a
+faithfulness-only pass over freshly generated answers the same day scored **1.000**, with no
+answer below 1. Ragas judges faithfulness with an LLM, so one judge call scoring a claim as
+unsupported is enough to cost about 0.007 on the mean of 44. That is judge variance, not an
+unfaithful answer. The answers stay grounded, and no change to the answer path is indicated.

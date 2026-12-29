@@ -13,7 +13,7 @@ them: an "improvement" only counts if it moves these numbers on the same gold se
 | Index | persistent ChromaDB at `./.chroma`: **80 chunks across 23 documents** today (59 chunks across 20 documents when the control was first recorded) |
 | Gold set | [`eval/gold_set.json`](gold_set.json) — **58 questions (45 answerable, 13 unanswerable)** today (50: 37 + 13 at first record) |
 | Metric scope | the answerable questions; the 13 unanswerable negatives are scored by the threshold eval (T6), not here |
-| Date recorded | 2026-12-02; **latest re-run 2026-12-23** (see the last section) |
+| Date recorded | 2026-12-02; **latest re-run 2026-12-28** (see the last section) |
 
 Reproduce:
 
@@ -153,3 +153,21 @@ category and strictly dominates the dense control; sparse alone still trades the
 recovery for IT misses, and now also one new HR miss (HR Hit@1 0.938); the re-ranker still
 pushes the same Onboarding question past rank 3 (recovered at k=10). The retention decision
 stands: **hybrid in production, re-ranker not retained.**
+
+## Re-run 2026-12-28 — all four tiers, unchanged
+
+Re-run of every rung on the same index (80 chunks across 23 documents) and gold set (45
+answerable questions scored), with `smartdesk eval retrieval --retriever
+{dense,sparse,hybrid,rerank}`. **Every figure matches the 2026-12-23 table exactly:**
+
+| Tier | n | Hit@1 | MRR@1 | Hit@3 | MRR@3 | MRR@10 | Onboarding Hit@1 | IT Hit@1 | HR Hit@1 |
+|------|---|-------|-------|-------|-------|--------|------------------|----------|----------|
+| Dense (control) | 45 | 0.978 | 0.978 | 1.000 | 0.985 | 0.985 | 0.857 | 1.000 | 1.000 |
+| Sparse (BM25) | 45 | 0.956 | 0.956 | 1.000 | 0.978 | 0.978 | **1.000** | 0.929 | 0.938 |
+| **Hybrid (dense+BM25, RRF)** | 45 | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** | **1.000** |
+| Hybrid + re-ranker | 45 | 0.978 | 0.978 | _0.978_ | 0.978 | 0.981 | 0.857 | 1.000 | 1.000 |
+
+**What changed since 2026-12-23:** nothing in the knowledge base, the gold set or the
+retrieval code (later commits touched only OpenAI timeouts and session handling), and the
+numbers confirm it. Payroll is 1.000 on every tier. The retention decision stands:
+**hybrid in production, re-ranker not retained.**
