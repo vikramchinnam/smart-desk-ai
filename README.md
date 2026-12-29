@@ -8,6 +8,8 @@ check the status of their own tickets.
 See [`docs/spec.md`](docs/spec.md) for the full build spec and [`GLOSSARY.md`](GLOSSARY.md)
 for domain vocabulary.
 
+**Demo video (5:51):** [`demo-video/smartdesk-demo-captioned.mp4`](demo-video/smartdesk-demo-captioned.mp4) (captioned), or [`smartdesk-demo-clean.mp4`](demo-video/smartdesk-demo-clean.mp4) without captions. Shot list: [`docs/DEMO_VIDEO_SCRIPT.md`](docs/DEMO_VIDEO_SCRIPT.md).
+
 ## Architecture
 
 Two front doors (the CLI and a Streamlit UI over a FastAPI backend) drive one stateful

@@ -226,8 +226,12 @@ without a re-run. That's SmartDesk AI. Thanks for watching."
 ## After recording
 
 - Trim dead air. Target 4–5 min.
-- Upload it somewhere linkable, such as YouTube (unlisted) or Google Drive. **Don't commit the
-  video file to git.** Check that no frame shows `.env` or the API token.
+- Check that no frame shows `.env` or the API token.
+- The recorded videos live in [`demo-video/`](../demo-video/) (about 7 MB each, committed to
+  git; keep any replacement well under GitHub's 100 MB file limit):
+  `smartdesk-demo-captioned.mp4` to play as-is, and `smartdesk-demo-clean.mp4`, the same
+  footage without captions, for a voiceover. They were recorded on 2026-12-28 by driving the
+  console with Playwright; Scene 5b (the ticket inside Jira) is not in them.
 - Add the link to the README (a "Demo video" line near the top), then tick both boxes on #36
   and close it.
 - Optionally delete the demo tickets in Jira.
