@@ -142,7 +142,7 @@ exactly, and the dense tier was swept alongside for comparison:
 path, hybrid, T = 0.40): ten by the score gate (top scores 0.239–0.373) and three by the
 model gate, the same three as on 2026-12-20, near the new HR documents: neg-08 international
 per-diem (top 0.464), neg-09 relocating to another office (0.490) and neg-11 gym timings
-(0.496). On the answerable side, the generation run of the same day answered 44 of 45 (the
+(0.432). On the answerable side, the generation run of the same day answered 44 of 45 (the
 miss is it-03, the known over-escalation; eval/GENERATION.md).
 
 **What changed since the first fit:** on the original 20 documents the score gate alone
